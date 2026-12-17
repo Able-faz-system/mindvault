@@ -65,6 +65,18 @@ describe("CatalogSearch", () => {
     expect(onChange).toHaveBeenCalledWith({ resourceType: "file" });
   });
 
+  it("emits updated filters when the tag input or sort select changes", async () => {
+    const { onChange } = renderComponent();
+    const tagInput = screen.getByLabelText("Filter by tag");
+    const sortSelect = screen.getByLabelText("Sort resources");
+
+    await userEvent.type(tagInput, "x");
+    expect(onChange).toHaveBeenCalledWith({ tag: "x" });
+
+    await userEvent.selectOptions(sortSelect, "price_asc");
+    expect(onChange).toHaveBeenCalledWith({ sort: "price_asc" });
+  });
+
   it("calls onReset when the reset action is clicked", async () => {
     const { onReset } = renderComponent({ search: "draft" });
 
