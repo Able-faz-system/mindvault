@@ -1,5 +1,12 @@
 /// <reference path="../types/freighter.d.ts" />
 /**
+ * In-browser x402 purchase flow (issues #219, #368).
+ *
+ * Wraps `fetch` with the x402 client so a `GET /resources/:id` that returns 402
+ * is automatically retried with a wallet-signed USDC payment. The wallet never
+ * exposes its secret key — instead we build a SEP-43 `ClientStellarSigner`
+ * backed by any `WalletAdapter` (Freighter, xBull, Albedo, LOBSTR, or Stellar
+ * Wallets Kit) implementing `signAuthEntry` and `signTransaction`.
  * In-browser x402 purchase flow (issues #219, #369).
  *
  * Wraps `fetch` with the x402 client so a `GET /resources/:id` that returns 402
@@ -16,6 +23,11 @@ import { ExactStellarScheme } from "@x402/stellar/exact/client";
 import type { ClientStellarSigner } from "@x402/stellar";
 import { networks, type NetworkPreset } from "@mindvault/registry-client";
 import { explorerTxUrl } from "./stellarExplorer.js";
+import {
+  createFreighterAdapter,
+  getActiveWalletAdapter,
+  type WalletAdapter,
+} from "./walletAdapter.js";
 
 export type PurchasePhase =
   | "idle"
@@ -47,6 +59,12 @@ function resolveNetworkPreset(): NetworkPreset {
   return networks.testnet;
 }
 
+/**
+ * Build a SEP-43 `ClientStellarSigner` backed by any `WalletAdapter`.
+ * Both signing methods default to the app's configured network passphrase
+ * when the x402 scheme doesn't pass one, and surface the wallet's own error
+ * messages (rejected signature, locked/unavailable wallet) rather than
+ * swallowing them.
 function networkLabel(passphrase: string): string {
   if (passphrase.includes("Test")) return "Stellar Testnet";
   if (passphrase.includes("Public")) return "Stellar Mainnet";
@@ -150,7 +168,8 @@ export interface FreighterSignerOptions {
  * active network and wallet address immediately before invoking `signAuthEntry`
  * or `signTransaction`, emits state machine transitions, and honors abort signals.
  */
-export function createFreighterSigner(
+export function createWalletAdapterSigner(
+  adapter: Pick<WalletAdapter, "signAuthEntry" | "signTransaction">,
   address: string,
   networkPassphrase: string,
   signerOpts: FreighterSignerOptions = {},
@@ -160,6 +179,30 @@ export function createFreighterSigner(
   return {
     address,
     signAuthEntry: async (authEntry, opts) => {
+      const res = await adapter.signAuthEntry(authEntry, {
+        networkPassphrase: opts?.networkPassphrase ?? networkPassphrase,
+        address: opts?.address ?? address,
+      });
+      if (!res.signedAuthEntry) {
+        throw new Error("Wallet returned no signed authorization entry.");
+      }
+      return {
+        signedAuthEntry: res.signedAuthEntry,
+        signerAddress: res.signerAddress ?? address,
+      };
+    },
+    signTransaction: async (xdr, opts) => {
+      const res = await adapter.signTransaction(xdr, {
+        networkPassphrase: opts?.networkPassphrase ?? networkPassphrase,
+        address: opts?.address ?? address,
+      });
+      if (!res.signedTxXdr) {
+        throw new Error("Wallet returned no signed transaction.");
+      }
+      return {
+        signedTxXdr: res.signedTxXdr,
+        signerAddress: res.signerAddress ?? address,
+      };
       const targetPassphrase = opts?.networkPassphrase ?? networkPassphrase;
       const targetAddress = opts?.address ?? address;
 
@@ -233,6 +276,16 @@ export function createFreighterSigner(
   };
 }
 
+/**
+ * Backwards-compatible alias that creates a Freighter-backed SEP-43 signer.
+ */
+export function createFreighterSigner(
+  address: string,
+  networkPassphrase: string,
+): ClientStellarSigner {
+  return createWalletAdapterSigner(createFreighterAdapter(), address, networkPassphrase);
+}
+
 /** A receipt returned by a paid link resource. */
 export interface PurchaseReceipt {
   paymentId?: string;
@@ -260,7 +313,7 @@ export interface PurchaseResourceOptions {
   onPhaseChange?: (phase: PurchasePhase) => void;
 }
 
-/** The network passphrase the purchase flow expects Freighter to be on. */
+/** The network passphrase the purchase flow expects the wallet to be on. */
 export function expectedNetworkPassphrase(): string {
   return resolveNetworkPreset().networkPassphrase;
 }
@@ -289,10 +342,12 @@ function filenameFromDisposition(disposition: string | null, fallback: string): 
 }
 
 /**
- * Buy a resource through the x402 paywall using the connected Freighter wallet.
+ * Buy a resource through the x402 paywall using any connected `WalletAdapter`
+ * (defaults to the active connected adapter or Freighter for backwards compatibility).
  *
  * @param accessUrl - The resource's paywalled `accessUrl` (`GET /resources/:id`).
  * @param address - The connected wallet's public key (the payer).
+ * @param adapter - Optional `WalletAdapter` implementing `signAuthEntry` and `signTransaction`.
  * @param options - Optional AbortSignal and phase transition callback.
  * @returns The delivered content plus, when available, the settlement tx hash.
  * @throws {PurchaseError} On payment, network, wallet mismatch, abort, or delivery failure.
@@ -300,6 +355,7 @@ function filenameFromDisposition(disposition: string | null, fallback: string): 
 export async function purchaseResource(
   accessUrl: string,
   address: string,
+  adapter?: Pick<WalletAdapter, "signAuthEntry" | "signTransaction">,
   options: PurchaseResourceOptions = {},
 ): Promise<PurchaseResult> {
   const { signal, onPhaseChange } = options;
@@ -311,6 +367,8 @@ export async function purchaseResource(
   onPhaseChange?.("requesting_402");
 
   const preset = resolveNetworkPreset();
+  const resolvedAdapter = adapter ?? getActiveWalletAdapter() ?? createFreighterAdapter();
+  const signer = createWalletAdapterSigner(resolvedAdapter, address, preset.networkPassphrase);
   const signer = createFreighterSigner(address, preset.networkPassphrase, {
     signal,
     onPhaseChange,

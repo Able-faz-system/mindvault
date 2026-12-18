@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { checkNetwork } from "./useNetworkCheck.js";
+import type { WalletAdapter } from "../lib/walletAdapter.js";
 import {
   expectedNetworkPassphrase,
   isPurchaseInFlight,
@@ -54,7 +55,10 @@ const MID_SETTLEMENT_ABORT_MESSAGE =
  *
  * @param address - The connected wallet address, or null when disconnected.
  */
-export function useBuyResource(address: string | null): BuyState {
+export function useBuyResource(
+  address: string | null,
+  adapter?: WalletAdapter | null,
+): BuyState {
   const [status, setStatus] = useState<BuyStatus>("idle");
   const [result, setResult] = useState<PurchaseResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,6 +134,8 @@ export function useBuyResource(address: string | null): BuyState {
       if (inFlightRef.current) return;
 
       if (!address) {
+        setStatus("error");
+        setError("Connect your Stellar wallet before buying.");
         setErrorCode("WALLET_MISMATCH");
         setError("Connect your Freighter wallet before buying.");
         setAbortedMidSettlement(false);
@@ -151,6 +157,12 @@ export function useBuyResource(address: string | null): BuyState {
       transition("requesting_402");
 
       try {
+        // Preflight: a wrong active network produces a confusing facilitator
+        // rejection mid-flow, so catch it before asking the user to sign.
+        const mismatch = await checkNetwork(expectedNetworkPassphrase(), adapter);
+        if (mismatch) throw new PurchaseError(mismatch);
+
+        const purchase = await purchaseResource(accessUrl, address, adapter ?? undefined);
         // Preflight: catch wrong active network before initiating 402 + signing.
         const mismatch = await checkNetwork(expectedNetworkPassphrase());
         if (controller.signal.aborted) return;
@@ -200,6 +212,7 @@ export function useBuyResource(address: string | null): BuyState {
         }
       }
     },
+    [address, adapter],
     [address, transition],
   );
 

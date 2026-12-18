@@ -17,6 +17,11 @@ const middlewareCache = new Map<
 >();
 const CACHE_TTL_MS = 60_000; // 1 minute
 
+/** Test helper — clear cached payment middleware instances between test cases. */
+export function __resetDynamicPaywallCache(): void {
+  middlewareCache.clear();
+}
+
 export async function dynamicPaywall(req: Request, res: Response, next: NextFunction) {
   // Resumed downloads validated by downloadTokenAuth bypass the x402 paywall
   // so interrupted buyers can finish streaming without repaying (#356).

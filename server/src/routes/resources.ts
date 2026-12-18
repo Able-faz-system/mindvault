@@ -244,6 +244,19 @@ router.get("/resources/:id/thumbnail", async (req, res) => {
 // GET /resources/:id — access resource (x402 paywalled or resumable signed download token)
 router.get("/resources/:id", downloadTokenAuth, dynamicPaywall, async (req, res) => {
   const resource = (req as any).resource;
+
+  // Record payment — best-effort payer extraction, never blocks delivery
+  let payerAddress = "unknown";
+  const paymentHeader = req.headers["x-payment"] ?? req.headers["payment-signature"];
+  if (paymentHeader && typeof paymentHeader === "string") {
+    const { payer, parseError } = parsePayerFromXPayment(paymentHeader);
+    if (payer) {
+      payerAddress = payer;
+    } else if (parseError) {
+      getLogger().warn(
+        { event: "x_payment_parse_error", resourceId: resource.id, error: parseError },
+        "failed to parse X-Payment header; payer recorded as unknown",
+      );
   const resumedToken = (req as any).downloadToken as DownloadTokenPayload | undefined;
 
   let paymentId: string;
