@@ -118,6 +118,30 @@ describe("purchaseResource (#219, #369)", () => {
     expect(err.message).toBe("User declined access");
   });
 
+  it("accepts a custom WalletAdapter implementing signAuthEntry and signTransaction", async () => {
+    paidFetch.mockResolvedValue(response({ url: "https://example.com/custom-wallet" }));
+
+    const customAdapter = {
+      signAuthEntry: vi.fn(async (entry: string) => ({
+        signedAuthEntry: `signed-entry-${entry}`,
+        signerAddress: "GCUSTOM_WALLET",
+      })),
+      signTransaction: vi.fn(async (xdr: string) => ({
+        signedTxXdr: `signed-tx-${xdr}`,
+        signerAddress: "GCUSTOM_WALLET",
+      })),
+    };
+
+    const result = await purchaseResource(
+      "https://api/resources/r1",
+      "GCUSTOM_WALLET",
+      customAdapter,
+    );
+
+    expect(result.url).toBe("https://example.com/custom-wallet");
+  });
+
+  it("exposes the expected network passphrase for the preflight check", () => {
   it("aborts immediately when passed an already-aborted AbortSignal", async () => {
     const controller = new AbortController();
     controller.abort();
