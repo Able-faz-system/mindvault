@@ -39,10 +39,12 @@ export function CatalogSearch({
 }: Props) {
   const hasActiveFilters =
     !!filters.search ||
+    !!filters.tag ||
     !!filters.minPrice ||
     !!filters.maxPrice ||
     (filters.verificationStatus && filters.verificationStatus !== "all") ||
-    (filters.resourceType && filters.resourceType !== "all");
+    (filters.resourceType && filters.resourceType !== "all") ||
+    (filters.sort && filters.sort !== "newest");
 
   // ── Keyboard navigation state ──────────────────────────────────────────────
 
@@ -276,6 +278,34 @@ export function CatalogSearch({
           />
           <span className="text-xs text-gray-400">USDC</span>
         </div>
+
+        {/* Tag filter */}
+        <input
+          type="text"
+          aria-label="Filter by tag"
+          placeholder="Tag"
+          value={filters.tag ?? ""}
+          onChange={(e) => onChange({ ...filters, tag: e.target.value })}
+          className="w-28 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:focus:border-indigo-500"
+        />
+
+        {/* Sort */}
+        <select
+          aria-label="Sort resources"
+          value={filters.sort ?? "newest"}
+          onChange={(e) =>
+            onChange({
+              ...filters,
+              sort: e.target.value as CatalogFilters["sort"],
+            })
+          }
+          className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:focus:border-indigo-500"
+        >
+          <option value="newest">Newest</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+          <option value="title">Title A–Z</option>
+        </select>
 
         {/* Reset */}
         {hasActiveFilters && (
