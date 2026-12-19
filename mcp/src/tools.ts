@@ -41,6 +41,8 @@ import {
   LEASE_QUOTE_OUTPUT_SCHEMA,
   LEASE_RENEW_OUTPUT_SCHEMA,
   LEASE_LIST_OUTPUT_SCHEMA,
+  REFUND_INSPECT_OUTPUT_SCHEMA,
+  REFUND_RECORD_OUTPUT_SCHEMA,
   PENDING_TRANSFER_OUTPUT_SCHEMA,
   PORTFOLIO_HEALTH_OUTPUT_SCHEMA,
   PREVIEW_OUTPUT_SCHEMA,
@@ -807,6 +809,99 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_refund_inspect",
+    description:
+      "Inspect the refund position of a settled payment receipt: the amount paid, the amount already refunded, the remaining refundable balance, the refund deadline ledger, and whether the creator refund window is open. Pass refundId to also read one prior refund. Read-only; no payment.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paymentReceiptId: {
+          type: "string",
+          description: "The payment receipt ID to inspect.",
+          examples: ["rcpt-0001"],
+        },
+        refundId: {
+          type: "string",
+          description: "Optional refund ID to look up one prior refund.",
+        },
+      },
+      required: ["paymentReceiptId"],
+    },
+    outputSchema: REFUND_INSPECT_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Inspect Refund",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_refund_record",
+    description:
+      "Refund part or all of a settled payment: preflight the remaining refundable balance and refund window, transfer USDC from the active wallet to the recipient, then record the refund on the vault registry. mode 'creator' requires the window to be open and the wallet to be the creator; mode 'admin' bypasses the window and requires the wallet to be the registry admin. The reason is hashed and echoed in the output; it is not stored on-chain. Spends USDC. Pass dryRun: true to preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paymentReceiptId: {
+          type: "string",
+          description: "The settled payment receipt ID to refund.",
+          examples: ["rcpt-0001"],
+        },
+        amount: {
+          type: "string",
+          description: "Refund amount in USDC. Must not exceed the remaining refundable balance.",
+          examples: ["1.50"],
+        },
+        recipient: {
+          type: "string",
+          description:
+            "Stellar address (G… key) that receives the refund, usually the original payer.",
+        },
+        reason: {
+          type: "string",
+          description: "Free-text refund reason. Hashed with SHA-256 and echoed in the output.",
+          maxLength: 256,
+        },
+        mode: {
+          type: "string",
+          enum: ["creator", "admin"],
+          description:
+            "creator (default): inside the window, by the creator. admin: override, by the registry admin.",
+        },
+        refundId: {
+          type: "string",
+          description:
+            "Optional refund ID. Defaults to a deterministic ID derived from the refund inputs.",
+        },
+        dryRun: {
+          type: "boolean",
+          description:
+            "When true, run the preflight and list the steps without transferring or recording.",
+        },
+        maxAutoPayUsdc: {
+          type: "string",
+          description:
+            "Maximum automatic payment in USDC for this call. Required when the refund exceeds MINDVAULT_MAX_AUTO_PAY_USDC.",
+        },
+        confirmMainnet: {
+          type: "boolean",
+          description: "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1).",
+        },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
+      },
+      required: ["paymentReceiptId", "amount", "recipient", "reason"],
+    },
+    outputSchema: REFUND_RECORD_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Record Refund",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
       openWorldHint: true,
     },
   },

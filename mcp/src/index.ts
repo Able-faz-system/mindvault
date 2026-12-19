@@ -300,6 +300,7 @@ import {
 } from "./tools/publish.js";
 export { acceptTransfer, cancelTransfer };
 import { buyLease, leaseList, leaseQuote, leaseRenew, leaseStatus } from "./tools/leases.js";
+import { refundInspect, refundRecord } from "./tools/refunds.js";
 import { subscribeResource } from "./resourceSubscriptionTool.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -4454,6 +4455,7 @@ const STATE_MUTATING_TOOLS = new Set([
   "mindvault_buy_lease",
   "mindvault_lease_buy",
   "mindvault_lease_renew",
+  "mindvault_refund_record",
   "mindvault_register_onchain",
   "mindvault_update_metadata",
   "mindvault_set_price",
@@ -4650,6 +4652,22 @@ async function dispatchToolOutcome(
         });
       case "mindvault_lease_renew":
         return leaseRenew(requiredString(args, "resourceId"), requiredString(args, "tier"), {
+          dryRun: flag(args, "dryRun"),
+          maxAutoPayUsdc: optionalString(args, "maxAutoPayUsdc"),
+          onProgress,
+        });
+      case "mindvault_refund_inspect":
+        return refundInspect(requiredString(args, "paymentReceiptId"), {
+          refundId: optionalString(args, "refundId"),
+        });
+      case "mindvault_refund_record":
+        return refundRecord({
+          paymentReceiptId: requiredString(args, "paymentReceiptId"),
+          amount: requiredString(args, "amount"),
+          recipient: requiredString(args, "recipient"),
+          reason: requiredString(args, "reason"),
+          mode: (optionalString(args, "mode") ?? "creator") as "creator" | "admin",
+          refundId: optionalString(args, "refundId"),
           dryRun: flag(args, "dryRun"),
           maxAutoPayUsdc: optionalString(args, "maxAutoPayUsdc"),
           onProgress,

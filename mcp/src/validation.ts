@@ -393,6 +393,22 @@ export const TOOL_ARGUMENT_SPECS: Record<string, ToolArgumentSpec> = {
     confirmMainnet: CONFIRM_MAINNET,
     confirmPaid: CONFIRM_PAID,
   },
+  mindvault_refund_inspect: {
+    paymentReceiptId: { kind: "string", required: true, maxLength: 64 },
+    refundId: { kind: "string", maxLength: 64 },
+  },
+  mindvault_refund_record: {
+    paymentReceiptId: { kind: "string", required: true, maxLength: 64 },
+    amount: { kind: "string", required: true, maxLength: 32 },
+    recipient: STELLAR_ADDRESS,
+    reason: { kind: "string", required: true, maxLength: 256 },
+    mode: { kind: "enum", values: ["creator", "admin"] },
+    refundId: { kind: "string", maxLength: 64 },
+    dryRun: DRY_RUN,
+    maxAutoPayUsdc: { kind: "string", maxLength: 32 },
+    confirmMainnet: CONFIRM_MAINNET,
+    confirmPaid: CONFIRM_PAID,
+  },
   mindvault_lease_list: {
     holder: STELLAR_ADDRESS,
     cursor: { kind: "integer", min: 0 },

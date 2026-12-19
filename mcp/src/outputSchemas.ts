@@ -1106,3 +1106,69 @@ export const LEASE_LIST_OUTPUT_SCHEMA = {
     TEXT_RESULT_SCHEMA,
   ],
 } as const;
+
+export const REFUND_INSPECT_OUTPUT_SCHEMA = {
+  type: "object",
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        status: { type: "string", const: "success" },
+        source: { type: "string" },
+        paymentReceiptId: { type: "string" },
+        resourceId: { type: "string" },
+        payer: { type: "string" },
+        paymentState: { type: "string" },
+        amountUsdc: { type: "string" },
+        refundedUsdc: { type: "string" },
+        remainingRefundableUsdc: { type: "string" },
+        refundDeadlineLedger: { type: ["integer", "null"] },
+        currentLedger: { type: ["integer", "null"] },
+        refundWindow: { type: "string", enum: ["open", "closed", "unknown"] },
+        deadlineError: { type: ["string", "null"] },
+        refund: { type: ["object", "null"] },
+        refundLookupError: { type: ["string", "null"] },
+        contract: { type: "string" },
+        network: { type: "string" },
+      },
+      required: ["status", "paymentReceiptId", "remainingRefundableUsdc", "refundWindow"],
+    },
+    TEXT_RESULT_SCHEMA,
+  ],
+} as const;
+
+export const REFUND_RECORD_OUTPUT_SCHEMA = {
+  type: "object",
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        status: { type: "string", const: "success" },
+        operation: { type: "string", const: "refund-record" },
+        mode: { type: "string", enum: ["creator", "admin"] },
+        refundId: { type: "string" },
+        paymentReceiptId: { type: "string" },
+        resourceId: { type: "string" },
+        recipient: { type: "string" },
+        amountUsdc: { type: "string" },
+        refundTxHash: { type: "string" },
+        refundExplorerUrl: { type: ["string", "null"] },
+        reasonHash: { type: "string" },
+        reasonStoredOnChain: { type: "boolean", const: false },
+        remainingAfterUsdc: { type: "string" },
+        network: { type: "string" },
+      },
+      required: [
+        "status",
+        "operation",
+        "mode",
+        "refundId",
+        "amountUsdc",
+        "refundTxHash",
+        "reasonHash",
+      ],
+    },
+    DRY_RUN_SCHEMA,
+    TEXT_RESULT_SCHEMA,
+  ],
+} as const;

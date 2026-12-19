@@ -47,6 +47,7 @@ export const STATE_SERIALIZED_TOOLS: ReadonlySet<string> = new Set([
   "mindvault_buy_lease",
   "mindvault_lease_buy",
   "mindvault_lease_renew",
+  "mindvault_refund_record",
 ]);
 
 /** True when `name` must hold the state mutex for its whole dispatch. */

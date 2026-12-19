@@ -383,7 +383,7 @@ export const LEASE_TIER_LEDGERS: Record<LeaseTierName, number> = {
 /** Stellar closes a ledger about every five seconds; used only for time estimates. */
 const APPROX_SECONDS_PER_LEDGER = 5;
 
-async function latestLedgerSequence(): Promise<number | null> {
+export async function latestLedgerSequence(): Promise<number | null> {
   try {
     const { rpc } = await import("@stellar/stellar-sdk");
     const server = new rpc.Server(SOROBAN_RPC_URL, {

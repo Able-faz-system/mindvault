@@ -116,3 +116,21 @@ export function requireRegistryMethod<K extends keyof RegistryExtensions>(
   }
   return fn.bind(client) as RegistryExtensions[K];
 }
+
+/**
+ * Refuse to continue unless `wallet` is the registry's current on-chain admin.
+ * Checked before signing, so an admin-only write never reaches the network
+ * from a non-admin key.
+ */
+export async function assertWalletIsOnChainAdmin(
+  client: { admin(): Promise<{ result: string | undefined }> },
+  wallet: string,
+): Promise<void> {
+  const tx = await client.admin();
+  if (tx.result !== wallet) {
+    throw new Error(
+      `The active wallet (${wallet}) is not the registry admin, so this operation is refused. ` +
+        "Switch to the admin profile (mindvault_use_profile) and retry.",
+    );
+  }
+}
