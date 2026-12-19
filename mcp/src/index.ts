@@ -100,6 +100,7 @@ import {
 } from "./toolCancellation.js";
 import { Mutex } from "./mutex.js";
 import { withStateFileLock } from "./stateFileLock.js";
+import { buildIntegrityCheck, type IntegrityCheck } from "./integrityCheck.js";
 import { exportReceiptsTool } from "./receipts.js";
 import { debugBundleTool } from "./debugBundle.js";
 import { supportBundleTool } from "./supportBundle.js";
@@ -2737,6 +2738,41 @@ async function publish(
   return JSON.stringify(summary, null, 2);
 }
 
+/**
+ * Check delivered content against the on-chain hash anchor (#429). Never
+ * throws: a mismatch or a failed lookup is reported in the result, and the
+ * caller still records the payment receipt.
+ */
+async function verifyDeliveredContent(
+  resourceId: string,
+  delivered: string,
+  enabled: boolean,
+): Promise<IntegrityCheck> {
+  if (!enabled || _isMock()) {
+    return buildIntegrityCheck({ delivered, expectedRaw: null, verifyIntegrity: enabled });
+  }
+  let anchor: string | null = null;
+  let lookupError: string | null = null;
+  try {
+    anchor = await getAttestationHash({
+      contractId: REGISTRY_CONTRACT_ID,
+      rpcUrl: SOROBAN_RPC_URL,
+      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+      resourceId,
+    });
+  } catch (err) {
+    lookupError = safeErrorMessage(err);
+  }
+  const check = buildIntegrityCheck({ delivered, expectedRaw: anchor, verifyIntegrity: true });
+  if (lookupError !== null && check.status === "unanchored") {
+    return {
+      ...check,
+      message: `Could not read the on-chain hash for "${resourceId}" (${lookupError}); the delivered content was not verified.`,
+    };
+  }
+  return check;
+}
+
 export async function buy(
   resourceId: string,
   dryRun?: boolean,
@@ -2748,6 +2784,7 @@ export async function buy(
   intervalMs?: unknown,
   idempotencyKey?: string,
   waitPolicy?: unknown,
+  verifyIntegrity?: boolean,
 ): Promise<string> {
   if (dryRun) {
     const initialDryRun = dryRunBuy(
@@ -2862,7 +2899,21 @@ export async function buy(
       data: text,
     });
   }
-  const afterData = await res.json();
+  const deliveredText = await res.text();
+  const afterData = JSON.parse(deliveredText);
+  const integrityCheck = await verifyDeliveredContent(
+    resourceId,
+    deliveredText,
+    verifyIntegrity !== false,
+  );
+  if (integrityCheck.status === "mismatch") {
+    const alert = `Integrity mismatch for "${resourceId}": ${integrityCheck.message} expected ${integrityCheck.expectedHash}, got ${integrityCheck.actualHash}.`;
+    logger.error(`MindVault MCP: ${alert}`);
+    logToolError("mindvault_buy", 0, new Error(alert), {
+      resourceId,
+      errorCategory: "integrity_mismatch",
+    });
+  }
   const txHash = afterData.txHash || null;
   const receipt =
     afterData.receipt && typeof afterData.receipt === "object" ? afterData.receipt : null;
@@ -2964,6 +3015,7 @@ export async function buy(
     changedFields: beforeState ? ["purchased"] : ["id", "title", "price", "accessUrl", "purchased"],
     txHash,
     settlement,
+    integrityCheck,
   };
 
   await onProgress?.(4 + settleProgressEmitted, 4 + settleProgressTotal, "Done");
@@ -4631,6 +4683,7 @@ async function dispatchToolOutcome(
               args.intervalMs,
               optionalString(dryRunArgs, "idempotencyKey"),
               args.waitPolicy,
+              typeof args.verifyIntegrity === "boolean" ? args.verifyIntegrity : undefined,
             ),
         );
       case "mindvault_buy_lease":
