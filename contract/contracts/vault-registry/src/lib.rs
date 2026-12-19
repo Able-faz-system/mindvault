@@ -113,6 +113,8 @@ pub const MAX_BATCH_REGISTER: u32 = 10;
 pub const MAX_BATCH_READ: u32 = 20;
 /// Maximum number of prices that can be updated in one `set_price_many` call.
 pub const MAX_BATCH_PRICE_UPDATES: u32 = 10;
+/// Maximum number of Stellar Asset Contracts on the payment allowlist (#396).
+pub const MAX_SUPPORTED_ASSETS: u32 = 16;
 /// Maximum number of ids accepted by a single `repair_index_chunk` call, so
 /// each chunked index-repair transaction stays bounded on large registries.
 pub const REPAIR_INDEX_CHUNK_CAP: u32 = 50;
@@ -353,6 +355,14 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("list_by_state", "—"),
     // ── Ownership transfer with terms handoff (#808) ──────────────────────
     ("transfer_ownership_with_terms", "creator"),
+    // ── Multi-asset payment allowlist (#396) ──────────────────────────────
+    ("add_supported_asset", "admin"),
+    ("remove_supported_asset", "admin"),
+    ("list_supported_assets", "—"),
+    ("set_resource_asset", "creator"),
+    ("get_resource_asset", "—"),
+    ("record_payment_with_asset", "settler + payer"),
+    ("buy_lease_with_asset", "holder"),
 ];
 
 /// Canonical list of every error code this contract can return, paired with
@@ -416,6 +426,10 @@ pub const ERROR_SCHEMA: &[(u32, &str, &str)] = &[
     (51, "InvalidMetadataPointers", "`set_metadata_pointers` received an empty, oversized (> `MAX_METADATA_POINTERS`), or duplicate pointer list, or an out-of-range `primary` index."),
     (52, "AdminAlreadySet", "`bootstrap_dual_admin` was called after an admin was already set."),
     (53, "RecoveryAdminNotSet", "`recover_admin` was called but no recovery admin is configured."),
+    (55, "AssetNotSupported", "A payment or lease named an asset that is not on the allowlist, or `remove_supported_asset` targeted an unlisted asset."),
+    (56, "AssetAlreadySupported", "`add_supported_asset` was called for an asset already on the allowlist."),
+    (57, "AssetListFull", "`add_supported_asset` would exceed `MAX_SUPPORTED_ASSETS`."),
+    (58, "AssetMismatch", "The asset supplied to a payment or lease does not match the resource's configured asset."),
     (54, "InvalidRepairCursor", "`repair_index_chunk` received a cursor past the current `Count`, which would claim index slots the repair never wrote."),
 ];
 
@@ -1058,6 +1072,22 @@ pub enum AuxKey {
     ResaleRoyaltySummary(String),
 }
 
+/// Sibling key enum for the multi-asset payment allowlist (#396). Kept out of
+/// [`DataKey`], which is already at the contract-spec variant limit.
+#[contracttype]
+#[derive(Clone)]
+pub enum AssetKey {
+    /// Admin-managed allowlist of Stellar Asset Contract addresses accepted
+    /// beyond the default USDC. Instance storage. Value type: `Vec<Address>`.
+    SupportedAssets,
+    /// Settlement asset configured for a resource. Absent means default USDC.
+    /// Value type: `Address`.
+    ResourceAsset(String),
+    /// Settlement asset recorded on a payment receipt. Absent means default USDC.
+    /// Value type: `Address`.
+    PaymentAsset(String),
+}
+
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
 /// `addsettlr`/`rmsettlr`, `addmod`/`rmmod`). Carries the admin that
 /// authorized the change and the affected address so the event log alone
@@ -1467,6 +1497,17 @@ pub enum Error {
     /// A `repair_index_chunk` cursor exceeded the current `Count`, which would
     /// claim index slots the repair never wrote.
     InvalidRepairCursor = 54,
+    /// A payment or lease named an asset that is not on the admin allowlist, or
+    /// `remove_supported_asset` was called for an asset that is not listed.
+    AssetNotSupported = 55,
+    /// `add_supported_asset` was called for an asset already on the allowlist.
+    AssetAlreadySupported = 56,
+    /// `add_supported_asset` would exceed `MAX_SUPPORTED_ASSETS`.
+    AssetListFull = 57,
+    /// The asset supplied to a payment or lease does not match the asset
+    /// configured for the resource (the default USDC path is only valid for
+    /// resources with no configured asset).
+    AssetMismatch = 58,
 }
 
 mod admin_nomination_cancel;
@@ -4240,6 +4281,7 @@ impl VaultRegistry {
             amount,
             &tx_hash,
         )?;
+        Self::check_asset_for_resource(&env, &resource_id, &None)?;
         Self::write_payment(&env, receipt_id, resource_id, payer, amount, tx_hash)?;
         Ok(())
     }
@@ -5463,6 +5505,159 @@ impl VaultRegistry {
         Ok(())
     }
 
+    // ── Issue #396: multi-asset payment allowlist ─────────────────────────
+
+    /// Add a Stellar Asset Contract to the payment allowlist. Admin only.
+    ///
+    /// Errors `AssetAlreadySupported` for duplicates and `AssetListFull` once
+    /// [`MAX_SUPPORTED_ASSETS`] entries are stored. Existing resources are not
+    /// touched.
+    pub fn add_supported_asset(env: Env, admin: Address, asset: Address) -> Result<(), Error> {
+        Self::require_current_admin(&env, &admin)?;
+        admin.require_auth();
+        let mut assets = Self::load_supported_assets(&env);
+        if Self::asset_in(&assets, &asset) {
+            return Err(Error::AssetAlreadySupported);
+        }
+        if assets.len() >= MAX_SUPPORTED_ASSETS {
+            return Err(Error::AssetListFull);
+        }
+        assets.push_back(asset);
+        env.storage()
+            .instance()
+            .set(&AssetKey::SupportedAssets, &assets);
+        Self::bump_instance(&env);
+        Ok(())
+    }
+
+    /// Remove an asset from the payment allowlist. Admin only; errors
+    /// `AssetNotSupported` if it is not listed.
+    ///
+    /// Resources configured for the removed asset keep that setting, but
+    /// `record_payment_with_asset` and `buy_lease_with_asset` reject it until it
+    /// is re-added. Removal stops new payments without rewriting history.
+    pub fn remove_supported_asset(env: Env, admin: Address, asset: Address) -> Result<(), Error> {
+        Self::require_current_admin(&env, &admin)?;
+        admin.require_auth();
+        let assets = Self::load_supported_assets(&env);
+        let mut kept: Vec<Address> = Vec::new(&env);
+        let mut found = false;
+        for listed in assets.iter() {
+            if listed == asset {
+                found = true;
+            } else {
+                kept.push_back(listed);
+            }
+        }
+        if !found {
+            return Err(Error::AssetNotSupported);
+        }
+        env.storage()
+            .instance()
+            .set(&AssetKey::SupportedAssets, &kept);
+        Self::bump_instance(&env);
+        Ok(())
+    }
+
+    /// Return the payment allowlist in insertion order. The default USDC path
+    /// (`asset = None` on payment and lease calls) is not listed here.
+    pub fn list_supported_assets(env: Env) -> Vec<Address> {
+        Self::load_supported_assets(&env)
+    }
+
+    /// Configure the settlement asset for a resource. Creator only.
+    ///
+    /// `Some(asset)` must be on the allowlist (`AssetNotSupported` otherwise).
+    /// `None` restores the default USDC. Tombstoned resources are immutable.
+    pub fn set_resource_asset(
+        env: Env,
+        creator: Address,
+        resource_id: String,
+        asset: Option<Address>,
+    ) -> Result<(), Error> {
+        Self::validate_resource_id(&resource_id)?;
+        creator.require_auth();
+        let resource = Self::load(&env, &resource_id)?;
+        if resource.creator != creator {
+            return Err(Error::Unauthorized);
+        }
+        if resource.state == ResourceState::Tombstoned {
+            return Err(Error::ResourceNotMutable);
+        }
+        let key = AssetKey::ResourceAsset(resource_id);
+        match asset {
+            Some(configured) => {
+                if !Self::asset_in(&Self::load_supported_assets(&env), &configured) {
+                    return Err(Error::AssetNotSupported);
+                }
+                env.storage().persistent().set(&key, &configured);
+                Self::bump_persistent(&env, &key);
+            }
+            None => env.storage().persistent().remove(&key),
+        }
+        Ok(())
+    }
+
+    /// Read a resource's configured settlement asset. `None` means default USDC,
+    /// which is also what every resource registered before #396 reports.
+    pub fn get_resource_asset(env: Env, resource_id: String) -> Result<Option<Address>, Error> {
+        Self::validate_resource_id(&resource_id)?;
+        Self::load(&env, &resource_id)?;
+        Ok(Self::configured_asset(&env, &resource_id))
+    }
+
+    /// `record_payment` with an explicit settlement asset.
+    ///
+    /// Validates auth, pause state, amount and the asset (allowlisted and equal
+    /// to the resource's configured asset) before any state is written. `None`
+    /// means default USDC and requires the resource to have no configured asset.
+    /// The asset is stored on the receipt when provided.
+    pub fn record_payment_with_asset(
+        env: Env,
+        settler: Address,
+        receipt_id: String,
+        resource_id: String,
+        payer: Address,
+        amount: i128,
+        tx_hash: String,
+        asset: Option<Address>,
+    ) -> Result<(), Error> {
+        Self::check_payment_args(
+            &env,
+            &settler,
+            &receipt_id,
+            &resource_id,
+            &payer,
+            amount,
+            &tx_hash,
+        )?;
+        Self::check_asset_for_resource(&env, &resource_id, &asset)?;
+        let asset_key = AssetKey::PaymentAsset(receipt_id.clone());
+        Self::write_payment(&env, receipt_id, resource_id, payer, amount, tx_hash)?;
+        if let Some(recorded) = asset {
+            env.storage().persistent().set(&asset_key, &recorded);
+            Self::bump_persistent(&env, &asset_key);
+        }
+        Ok(())
+    }
+
+    /// `buy_lease` with an explicit settlement asset. The asset is validated
+    /// with the same rules as `record_payment_with_asset` before the lease is
+    /// written. Lease records do not persist the asset; the lease amount is
+    /// checked against the resource's tier price as before.
+    pub fn buy_lease_with_asset(
+        env: Env,
+        holder: Address,
+        resource_id: String,
+        tier: LeaseTier,
+        amount: i128,
+        tx_hash: String,
+        asset: Option<Address>,
+    ) -> Result<Lease, Error> {
+        Self::check_asset_for_resource(&env, &resource_id, &asset)?;
+        Self::buy_lease(env, holder, resource_id, tier, amount, tx_hash)
+    }
+
     // ── Issue #804: creator earnings / royalty balance estimator ──────────
 
     /// Return the total USDC stroops earned by `creator` across all settled
@@ -5909,6 +6104,51 @@ impl VaultRegistry {
         Self::validate_resource_id(resource_id)?;
         Self::validate_payment_amount(amount)?;
         Self::validate_tx_hash(tx_hash)
+    }
+
+    fn load_supported_assets(env: &Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&AssetKey::SupportedAssets)
+            .unwrap_or_else(|| Vec::new(env))
+    }
+
+    fn asset_in(assets: &Vec<Address>, asset: &Address) -> bool {
+        assets.iter().any(|listed| listed == *asset)
+    }
+
+    fn configured_asset(env: &Env, resource_id: &String) -> Option<Address> {
+        env.storage()
+            .persistent()
+            .get(&AssetKey::ResourceAsset(resource_id.clone()))
+    }
+
+    /// Reject a payment or lease whose asset does not match the resource's
+    /// configuration. Runs before any state is written.
+    fn check_asset_for_resource(
+        env: &Env,
+        resource_id: &String,
+        asset: &Option<Address>,
+    ) -> Result<(), Error> {
+        let configured = Self::configured_asset(env, resource_id);
+        match asset {
+            None => {
+                if configured.is_some() {
+                    Err(Error::AssetMismatch)
+                } else {
+                    Ok(())
+                }
+            }
+            Some(supplied) => {
+                if !Self::asset_in(&Self::load_supported_assets(env), supplied) {
+                    return Err(Error::AssetNotSupported);
+                }
+                if configured.as_ref() != Some(supplied) {
+                    return Err(Error::AssetMismatch);
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Store a new `Escrowed` receipt with its secondary indexes and emit the
