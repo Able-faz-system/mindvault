@@ -93,6 +93,7 @@ import {
   mockSetTags,
 } from "./mock.js";
 import { purchaseHistoryTool, recordPurchase } from "./purchaseHistory.js";
+import { assertSpendPolicy, isVerifiedStatus, policyStatus } from "./spendPolicy.js";
 import {
   cancellableSleep,
   canceledToolResult,
@@ -2859,6 +2860,15 @@ export async function buy(
     const previewPrice = String(meta.data.price);
     const approvedPrice = estimatedPrice ?? previewPrice;
     assertAutoPaymentWithinCeiling({ price: approvedPrice, maxAutoPayUsdc });
+    assertSpendPolicy(
+      {
+        resourceId,
+        priceUsdc: approvedPrice,
+        creator: meta.data?.creator ?? null,
+        verified: isVerifiedStatus(meta.data?.verificationStatus),
+      },
+      { profile: activeProfileName },
+    );
     return JSON.stringify(
       dryRunBuy(resourceId, NETWORK, BASE_URL, !!activeProfile().wallet, previewPrice),
       null,
@@ -2879,6 +2889,15 @@ export async function buy(
   const previewPrice = String(meta.data.price);
   const approvedPrice = estimatedPrice ?? previewPrice;
   assertAutoPaymentWithinCeiling({ price: approvedPrice, maxAutoPayUsdc });
+  const policyCandidate = {
+    resourceId,
+    creator: meta.data?.creator ?? null,
+    verified: isVerifiedStatus(meta.data?.verificationStatus),
+  };
+  assertSpendPolicy(
+    { ...policyCandidate, priceUsdc: approvedPrice },
+    { profile: snapshot.profileName },
+  );
 
   let challengePrice = previewPrice;
   try {
@@ -2903,6 +2922,12 @@ export async function buy(
   if (priceCheck.priceChanged && priceCheck.confirmation) {
     return JSON.stringify(priceCheck.confirmation, null, 2);
   }
+  // The challenge can raise the price after the first check, so judge the
+  // price that will actually be signed.
+  assertSpendPolicy(
+    { ...policyCandidate, priceUsdc: challengePrice },
+    { profile: snapshot.profileName },
+  );
 
   const shortMsg = await insufficientFundsMessage(
     snapshot.wallet,
@@ -4625,6 +4650,8 @@ async function dispatchToolOutcome(
         );
       case "mindvault_wallet_info":
         return walletInfoOutcome();
+      case "mindvault_policy_status":
+        return JSON.stringify(policyStatus({ profile: activeProfileName }), null, 2);
       case "mindvault_wallet_lock":
         return walletLockOutcome();
       case "mindvault_wallet_unlock":

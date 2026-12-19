@@ -169,6 +169,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_policy_status",
+    description:
+      "Read-only view of the agent spend policy (#419): the active rules from MINDVAULT_SPEND_POLICY_FILE, spend in the rolling 24-hour window, and the remaining daily budget. Reports enforced: false when no policy file is set.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    annotations: {
+      title: "Spend Policy Status",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "mindvault_wallet_lock",
     description:
       "Lock the wallet vault (#418). Seals every wallet secret to disk and clears the decrypted secrets from memory. Public addresses stay visible. Signing and new wallet creation are refused until mindvault_wallet_unlock succeeds.",

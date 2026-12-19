@@ -284,6 +284,7 @@ export const TOOL_ARGUMENT_SPECS: Record<string, ToolArgumentSpec> = {
   },
   mindvault_wallet_info: {},
   mindvault_wallet_lock: {},
+  mindvault_policy_status: {},
   mindvault_wallet_unlock: {
     passphrase: { kind: "string", maxLength: 1024 },
   },
