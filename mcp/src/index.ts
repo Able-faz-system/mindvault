@@ -196,6 +196,14 @@ import {
   exportSelectiveState,
   importSelectiveState,
 } from "./stateBackup.js";
+import {
+  createPassphraseSecretStore,
+  profilesForDisk,
+  unlockProfiles,
+  WalletPassphraseRequiredError,
+  WalletUnlockError,
+  type SecretStore,
+} from "./secretStore.js";
 import { provenanceChain, recordResourceHistory, resourceChangeLog } from "./resourceHistory.js";
 import { logger } from "./logger.js";
 import {
@@ -410,6 +418,22 @@ const STATE_FILE = join(STATE_DIR, "state.json");
 
 let profiles: Record<string, WalletProfile> = {};
 let activeProfileName: string = DEFAULT_PROFILE;
+/**
+ * Store for sealing wallet secrets, present only while the vault is unlocked
+ * (#418). Null means locked: secrets are not in memory and new wallets cannot
+ * be created.
+ */
+let walletStore: SecretStore | null = null;
+
+/** Passphrase from the environment, used for startup unlock when set. */
+function envWalletPassphrase(): string | undefined {
+  const value = process.env.MINDVAULT_WALLET_PASSPHRASE;
+  return value && value.length > 0 ? value : undefined;
+}
+
+function assertWalletVaultReady(): void {
+  if (!walletStore) throw new WalletPassphraseRequiredError();
+}
 const pendingWalletImportApprovals = new Map<
   string,
   { address: string; network: "testnet" | "mainnet"; expiresAt: number }
@@ -566,12 +590,30 @@ function loadState(): void {
 
   profiles = state.profiles;
   activeProfileName = state.activeProfile;
+
+  const passphrase = envWalletPassphrase();
+  if (passphrase && Object.values(profiles).some((p) => p.sealedWallet && !p.wallet)) {
+    try {
+      const store = createPassphraseSecretStore(passphrase);
+      profiles = unlockProfiles(profiles, store);
+      walletStore = store;
+    } catch (err) {
+      // Wrong passphrase: the sealed entries stay exactly as they are on disk.
+      console.error(
+        `MindVault MCP: could not unlock wallets with MINDVAULT_WALLET_PASSPHRASE: ${
+          err instanceof WalletUnlockError ? err.message : safeErrorMessage(err)
+        }`,
+      );
+    }
+  }
 }
 
 function persistableProfiles(): Record<string, WalletProfile> {
   const out: Record<string, WalletProfile> = {};
   for (const [name, profile] of Object.entries(profiles)) {
-    if (profile.wallet || profile.apiKey || name === activeProfileName) out[name] = profile;
+    if (profile.wallet || profile.sealedWallet || profile.apiKey || name === activeProfileName) {
+      out[name] = profile;
+    }
   }
   return out;
 }
@@ -589,7 +631,7 @@ function saveState(): boolean {
     const state: ProfileState = {
       version: STATE_VERSION,
       activeProfile: activeProfileName,
-      profiles: persistableProfiles(),
+      profiles: profilesForDisk(persistableProfiles(), walletStore),
     };
     persistStateWithMigrationBackup(state);
     return true;
@@ -1078,6 +1120,11 @@ async function jsonFetch(url: string, init?: RequestInit): Promise<ApiResponse<a
 function requireWallet(): AgentWallet {
   const wallet = currentWallet();
   if (!wallet) {
+    if (profiles[activeProfileName]?.sealedWallet) {
+      throw new Error(
+        `Wallet in profile "${activeProfileName}" is locked. Call mindvault_wallet_unlock or set MINDVAULT_WALLET_PASSPHRASE.`,
+      );
+    }
     throw new Error(
       `No wallet in profile "${activeProfileName}". Run mindvault_setup_wallet first.`,
     );
@@ -1562,6 +1609,7 @@ async function stellarDerivePublicKey(): Promise<DerivePublicKey> {
 }
 
 async function setupWallet(profileArg?: string): Promise<ToolOutcome> {
+  assertWalletVaultReady();
   const target = resolveProfileName(profileArg);
   const operation = "mindvault_setup_wallet failed to create wallet";
 
@@ -1615,6 +1663,7 @@ async function setupWallet(profileArg?: string): Promise<ToolOutcome> {
 }
 
 async function repairSponsoredAccount(secretKey: string, profileArg?: string): Promise<string> {
+  assertWalletVaultReady();
   const target = resolveProfileName(profileArg);
   const { Keypair } = await import("@stellar/stellar-sdk");
   const publicKey = Keypair.fromSecret(secretKey).publicKey();
@@ -2129,6 +2178,48 @@ async function serverEndpointsOutcome(): Promise<ToolOutcome> {
 }
 
 /** Switch the active profile, creating it if new. */
+/**
+ * Seal and forget the wallet secrets in memory (#418). The sealed form is
+ * written first; if that write throws, the vault stays unlocked.
+ */
+function walletLockOutcome(): ToolOutcome {
+  if (!walletStore) {
+    return "The wallet vault is already locked, or no passphrase is set. Set MINDVAULT_WALLET_PASSPHRASE or call mindvault_wallet_unlock first.";
+  }
+  const sealedProfiles = profilesForDisk(profiles, walletStore);
+  persistStateWithMigrationBackup({
+    version: STATE_VERSION,
+    activeProfile: activeProfileName,
+    profiles: sealedProfiles,
+  });
+  profiles = sealedProfiles;
+  walletStore = null;
+  return "Wallet vault locked. Wallet secrets are sealed on disk and cleared from memory.";
+}
+
+/**
+ * Decrypt the sealed wallets with `passphrase`, or MINDVAULT_WALLET_PASSPHRASE
+ * when none is given. A wrong passphrase returns WALLET_UNLOCK_FAILED and
+ * changes nothing in memory or on disk.
+ */
+function walletUnlockOutcome(passphraseArg?: string): ToolOutcome {
+  const passphrase = passphraseArg ?? envWalletPassphrase();
+  if (!passphrase) throw new WalletPassphraseRequiredError();
+  const store = createPassphraseSecretStore(passphrase);
+  try {
+    profiles = unlockProfiles(profiles, store);
+  } catch (err) {
+    if (err instanceof WalletUnlockError) {
+      return { text: err.message, structured: { code: "WALLET_UNLOCK_FAILED" } };
+    }
+    throw err;
+  }
+  walletStore = store;
+  // Persisting now converts any legacy plaintext wallet to the sealed form.
+  saveState();
+  return "Wallet vault unlocked.";
+}
+
 function useProfileOutcome(nameArg: string): ToolOutcome {
   if (!isValidProfileName(nameArg)) {
     throw new Error(
@@ -2183,7 +2274,7 @@ function listProfilesOutcome(): ToolOutcome {
     active: activeProfileName,
     profiles: names.map((name) => ({
       name,
-      address: profiles[name].wallet ? profiles[name].wallet!.publicKey : null,
+      address: profiles[name].wallet?.publicKey ?? profiles[name].sealedWallet?.publicKey ?? null,
       publisherRegistered: !!profiles[name].apiKey,
       active: name === activeProfileName,
     })),
@@ -4445,6 +4536,8 @@ function isDispatchableTool(name: string): boolean {
 
 const STATE_MUTATING_TOOLS = new Set([
   "mindvault_setup_wallet",
+  "mindvault_wallet_lock",
+  "mindvault_wallet_unlock",
   "mindvault_repair_sponsored_account",
   "mindvault_use_profile",
   "mindvault_switch_network_profile",
@@ -4532,6 +4625,10 @@ async function dispatchToolOutcome(
         );
       case "mindvault_wallet_info":
         return walletInfoOutcome();
+      case "mindvault_wallet_lock":
+        return walletLockOutcome();
+      case "mindvault_wallet_unlock":
+        return walletUnlockOutcome(optionalString(args, "passphrase"));
       case "mindvault_use_profile":
         return useProfileOutcome(requiredString(args, "name"));
       case "mindvault_switch_network_profile":
