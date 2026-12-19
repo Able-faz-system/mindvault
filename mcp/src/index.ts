@@ -101,6 +101,7 @@ import {
 import { Mutex } from "./mutex.js";
 import { withStateFileLock } from "./stateFileLock.js";
 import { buildIntegrityCheck, type IntegrityCheck } from "./integrityCheck.js";
+import { fixtureFetchFromEnv } from "./fixtureCassette.js";
 import { exportReceiptsTool } from "./receipts.js";
 import { debugBundleTool } from "./debugBundle.js";
 import { supportBundleTool } from "./supportBundle.js";
@@ -361,9 +362,12 @@ export function _setMockMode(on: boolean): void {
   if (on) process.env.MINDVAULT_MOCK = "1";
   else delete process.env.MINDVAULT_MOCK;
 }
+const liveFetch: typeof fetch = (input, init) => fetch(input as RequestInfo | URL, init);
+// MCP_FIXTURE_MODE=record|replay routes HTTP and JSON-RPC through a cassette (#430).
+// Mock mode takes precedence and ignores the fixture mode.
 const httpFetch: typeof fetch = MOCK
   ? createMockFetch(() => currentWallet()?.publicKey)
-  : (input, init) => fetch(input as RequestInfo | URL, init);
+  : (fixtureFetchFromEnv(liveFetch) ?? liveFetch);
 
 const TIMEOUTS = resolveTimeouts(process.env);
 const TOOL_TIMEOUTS = resolveToolTimeouts(process.env).overrides;
