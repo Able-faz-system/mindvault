@@ -2475,7 +2475,7 @@ impl VaultRegistry {
         ) {
             return Err(Error::InvalidLifecycleTransition);
         }
-        Self::transition_state(&env, &mut resource, ResourceState::Disputed);
+        Self::apply_lifecycle_transition(&env, &mut resource, ResourceState::Disputed);
         Ok(())
     }
 
@@ -2498,7 +2498,7 @@ impl VaultRegistry {
         {
             return Err(Error::InvalidLifecycleTransition);
         }
-        Self::transition_state(&env, &mut resource, state);
+        Self::apply_lifecycle_transition(&env, &mut resource, state);
         Ok(())
     }
 
@@ -2540,7 +2540,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Disputed {
             return Err(Error::InvalidLifecycleTransition);
         }
-        Self::transition_state(&env, &mut resource, ResourceState::Delisted);
+        Self::apply_lifecycle_transition(&env, &mut resource, ResourceState::Delisted);
         env.events().publish(
             (crate::events::TOPIC_EMDELIST, id.clone()),
             EmergencyDelistEvent { id, admin, reason },
@@ -2595,7 +2595,7 @@ impl VaultRegistry {
         if resource.dispute_flag.is_flagged() {
             return Err(Error::InvalidLifecycleTransition);
         }
-        Self::transition_state(&env, &mut resource, ResourceState::Listed);
+        Self::apply_lifecycle_transition(&env, &mut resource, ResourceState::Listed);
         env.events().publish((crate::events::TOPIC_REACTIVE, id), ());
         Ok(())
     }
@@ -2630,7 +2630,7 @@ impl VaultRegistry {
         if env.storage().persistent().has(&pending_transfer_key) {
             env.storage().persistent().remove(&pending_transfer_key);
         }
-        Self::transition_state(&env, &mut resource, ResourceState::Tombstoned);
+        Self::apply_lifecycle_transition(&env, &mut resource, ResourceState::Tombstoned);
         Ok(())
     }
 
@@ -6251,23 +6251,39 @@ impl VaultRegistry {
         if !allowed {
             return Err(Error::InvalidLifecycleTransition);
         }
-        Self::transition_state(env, resource, next);
+        Self::apply_lifecycle_transition(env, resource, next);
         Ok(())
     }
 
-    fn transition_state(env: &Env, resource: &mut Resource, next: ResourceState) {
-        let was_listed = resource.state == ResourceState::Listed;
+    /// The only place a lifecycle state change is persisted and its listed-count
+    /// indexes are adjusted (#414). Every transition (`set_listed`,
+    /// `freeze_resource`, `open_dispute`, `resolve_dispute`, `emergency_delist`,
+    /// `reactivate_resource`, `tombstone_resource`) goes through here.
+    ///
+    /// Count deltas are derived from the stored prior state, never from the
+    /// caller's intent, so a repeated or same-state transition is a no-op for
+    /// the counters and can never double-decrement `ListedCount` or
+    /// `CreatorListedCount`. Callers still validate the edge before calling.
+    fn apply_lifecycle_transition(env: &Env, resource: &mut Resource, next: ResourceState) {
+        let prev = resource.state;
+        if prev == next {
+            return;
+        }
+        let was_listed = prev == ResourceState::Listed;
         let becomes_listed = next == ResourceState::Listed;
         resource.state = next;
         resource.listed = becomes_listed;
         Self::save(env, resource);
-        // Maintain the listed count indexes, global and per creator.
-        if !was_listed && becomes_listed {
-            Self::bump_listed_count(env, 1);
-            Self::bump_creator_listed_count(env, &resource.creator, 1);
-        } else if was_listed && !becomes_listed {
-            Self::bump_listed_count(env, -1);
-            Self::bump_creator_listed_count(env, &resource.creator, -1);
+        match (was_listed, becomes_listed) {
+            (false, true) => {
+                Self::bump_listed_count(env, 1);
+                Self::bump_creator_listed_count(env, &resource.creator, 1);
+            }
+            (true, false) => {
+                Self::bump_listed_count(env, -1);
+                Self::bump_creator_listed_count(env, &resource.creator, -1);
+            }
+            _ => {}
         }
     }
 

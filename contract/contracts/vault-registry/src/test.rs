@@ -11629,3 +11629,4 @@ include!("test/top_tags.rs");
 include!("test/metadata_pointers.rs");
 include!("test/event_golden.rs");
 include!("test/state_migration.rs");
+include!("test/lifecycle_matrix.rs");
