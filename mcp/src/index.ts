@@ -99,6 +99,7 @@ import {
   runCancellable,
 } from "./toolCancellation.js";
 import { Mutex } from "./mutex.js";
+import { withStateFileLock } from "./stateFileLock.js";
 import { exportReceiptsTool } from "./receipts.js";
 import { debugBundleTool } from "./debugBundle.js";
 import { supportBundleTool } from "./supportBundle.js";
@@ -406,6 +407,8 @@ function sorobanRpcFetch(init: RequestInit, label: string): Promise<Response> {
 
 const STATE_DIR = join(homedir(), ".mindvault");
 const STATE_FILE = join(STATE_DIR, "state.json");
+/** Cross-process lock guarding read-modify-write of STATE_FILE (#427). */
+const STATE_LOCK_FILE = join(STATE_DIR, "state.lock");
 
 let profiles: Record<string, WalletProfile> = {};
 let activeProfileName: string = DEFAULT_PROFILE;
@@ -4786,7 +4789,9 @@ async function dispatchToolOutcome(
   };
 
   if (STATE_MUTATING_TOOLS.has(name)) {
-    return stateMutex.runExclusive(execute);
+    // In-process FIFO first, then the on-disk lock so other MCP processes
+    // sharing this state directory serialize too (#427).
+    return stateMutex.runExclusive(() => withStateFileLock(STATE_LOCK_FILE, execute));
   }
   return execute();
 }
