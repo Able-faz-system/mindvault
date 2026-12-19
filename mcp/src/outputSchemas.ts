@@ -1172,3 +1172,82 @@ export const REFUND_RECORD_OUTPUT_SCHEMA = {
     TEXT_RESULT_SCHEMA,
   ],
 } as const;
+
+export const GOVERNANCE_STATUS_OUTPUT_SCHEMA = {
+  type: "object",
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        status: { type: "string", const: "success" },
+        source: { type: "string" },
+        contract: { type: "string" },
+        network: { type: "string" },
+        currentLedger: { type: ["integer", "null"] },
+        admin: { type: ["string", "null"] },
+        recoveryAdmin: { type: ["string", "null"] },
+        pendingAdmin: {
+          type: ["object", "null"],
+          properties: {
+            address: { type: "string" },
+            expiryLedger: { type: ["integer", "null"] },
+            expiresInLedgers: { type: ["integer", "null"] },
+            expiresAtEstimate: { type: ["string", "null"] },
+          },
+          required: ["address"],
+        },
+        pause: {
+          type: "object",
+          properties: {
+            paused: { type: "boolean" },
+            paymentsPaused: { type: "boolean" },
+            pauseUntil: { type: ["integer", "null"] },
+            pauseUntilIso: { type: ["string", "null"] },
+            indefinite: { type: "boolean" },
+            remainingSeconds: { type: ["integer", "null"] },
+          },
+          required: ["paused", "paymentsPaused"],
+        },
+        roles: {
+          type: "object",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              members: { type: "array", items: { type: "string" } },
+              complete: { type: "boolean" },
+            },
+            required: ["members", "complete"],
+          },
+        },
+        contractNote: { type: "string" },
+      },
+      required: ["status", "pause", "roles"],
+    },
+    TEXT_RESULT_SCHEMA,
+  ],
+} as const;
+
+export const GOVERNANCE_WRITE_OUTPUT_SCHEMA = {
+  type: "object",
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        status: { type: "string", const: "success" },
+        operation: { type: "string" },
+        adminWallet: { type: "string" },
+      },
+      required: ["status", "operation", "adminWallet"],
+    },
+    {
+      type: "object",
+      properties: {
+        mode: { type: "string", const: "dry-run" },
+        operation: { type: "string" },
+        preview: { type: "object" },
+      },
+      required: ["mode", "operation", "preview"],
+    },
+    TEXT_RESULT_SCHEMA,
+  ],
+} as const;

@@ -69,6 +69,9 @@ export function groupOf(name: string): string {
       "mindvault_lease_list",
       "mindvault_refund_inspect",
       "mindvault_refund_record",
+      "mindvault_governance_status",
+      "mindvault_pause_schedule",
+      "mindvault_admin_nomination_cancel",
     ].includes(name)
   )
     return "Publishing & Buying";

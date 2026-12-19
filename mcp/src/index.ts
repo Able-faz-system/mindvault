@@ -301,6 +301,7 @@ import {
 export { acceptTransfer, cancelTransfer };
 import { buyLease, leaseList, leaseQuote, leaseRenew, leaseStatus } from "./tools/leases.js";
 import { refundInspect, refundRecord } from "./tools/refunds.js";
+import { adminNominationCancel, governanceStatus, pauseSchedule } from "./tools/governance.js";
 import { subscribeResource } from "./resourceSubscriptionTool.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -4456,6 +4457,8 @@ const STATE_MUTATING_TOOLS = new Set([
   "mindvault_lease_buy",
   "mindvault_lease_renew",
   "mindvault_refund_record",
+  "mindvault_pause_schedule",
+  "mindvault_admin_nomination_cancel",
   "mindvault_register_onchain",
   "mindvault_update_metadata",
   "mindvault_set_price",
@@ -4672,6 +4675,17 @@ async function dispatchToolOutcome(
           maxAutoPayUsdc: optionalString(args, "maxAutoPayUsdc"),
           onProgress,
         });
+      case "mindvault_governance_status":
+        return governanceStatus();
+      case "mindvault_pause_schedule":
+        return pauseSchedule({
+          action: requiredString(args, "action") as
+            "pause_until" | "pause_indefinitely" | "unpause",
+          until: optionalString(args, "until"),
+          dryRun: flag(args, "dryRun"),
+        });
+      case "mindvault_admin_nomination_cancel":
+        return adminNominationCancel({ dryRun: flag(args, "dryRun") });
       case "mindvault_lease_list":
         return leaseList(
           optionalString(args, "holder"),

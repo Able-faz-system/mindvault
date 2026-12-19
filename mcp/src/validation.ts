@@ -409,6 +409,21 @@ export const TOOL_ARGUMENT_SPECS: Record<string, ToolArgumentSpec> = {
     confirmMainnet: CONFIRM_MAINNET,
     confirmPaid: CONFIRM_PAID,
   },
+  mindvault_governance_status: {},
+  mindvault_pause_schedule: {
+    action: {
+      kind: "enum",
+      required: true,
+      values: ["pause_until", "pause_indefinitely", "unpause"],
+    },
+    until: { kind: "string", maxLength: 40 },
+    dryRun: DRY_RUN,
+    confirmMainnet: CONFIRM_MAINNET,
+  },
+  mindvault_admin_nomination_cancel: {
+    dryRun: DRY_RUN,
+    confirmMainnet: CONFIRM_MAINNET,
+  },
   mindvault_lease_list: {
     holder: STELLAR_ADDRESS,
     cursor: { kind: "integer", min: 0 },

@@ -92,10 +92,11 @@ export interface RegistryExtensions {
   pending_admin_expiry(options?: MethodOptions): Promise<AssembledTransaction<number | undefined>>;
   recovery_admin(options?: MethodOptions): Promise<AssembledTransaction<string | undefined>>;
   list_role_members(
-    args: { role: { tag: string }; cursor: number; limit: number },
+    args: { role: { tag: string; values?: undefined }; cursor: number; limit: number },
     options?: MethodOptions,
   ): Promise<AssembledTransaction<RoleMembersPageRaw>>;
   cancel_admin_nomination(options?: MethodOptions): Promise<AssembledTransaction<Result<void>>>;
+  is_payments_paused(options?: MethodOptions): Promise<AssembledTransaction<boolean>>;
 }
 
 /**

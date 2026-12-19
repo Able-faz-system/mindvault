@@ -43,6 +43,8 @@ import {
   LEASE_LIST_OUTPUT_SCHEMA,
   REFUND_INSPECT_OUTPUT_SCHEMA,
   REFUND_RECORD_OUTPUT_SCHEMA,
+  GOVERNANCE_STATUS_OUTPUT_SCHEMA,
+  GOVERNANCE_WRITE_OUTPUT_SCHEMA,
   PENDING_TRANSFER_OUTPUT_SCHEMA,
   PORTFOLIO_HEALTH_OUTPUT_SCHEMA,
   PREVIEW_OUTPUT_SCHEMA,
@@ -899,6 +901,85 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     outputSchema: REFUND_RECORD_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Record Refund",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_governance_status",
+    description:
+      "One-call registry governance snapshot for operators: the admin and recovery admin, any pending admin nomination with its expiry countdown, pause state (indefinite or until a time), and every role inventory (admin, verifier, moderator, settler). Read-only; no payment.",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: GOVERNANCE_STATUS_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Governance Status",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_pause_schedule",
+    description:
+      "Schedule or clear a payments pause on the vault registry. action 'pause_until' pauses until the given time (until: ISO 8601 or Unix seconds); 'pause_indefinitely' pauses until unpaused; 'unpause' clears any pause. Admin-only: the active wallet must be the registry admin, or the call is refused before signing. On mainnet, pass confirmMainnet: true. Pass dryRun: true to preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["pause_until", "pause_indefinitely", "unpause"],
+          description: "What to do to the payments pause.",
+          examples: ["pause_until"],
+        },
+        until: {
+          type: "string",
+          description:
+            "Required for pause_until: ISO 8601 timestamp or Unix seconds, in the future.",
+          examples: ["2026-12-31T00:00:00Z"],
+        },
+        dryRun: {
+          type: "boolean",
+          description: "When true, verify the admin wallet and show the change without signing.",
+        },
+        confirmMainnet: {
+          type: "boolean",
+          description: "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1).",
+        },
+      },
+      required: ["action"],
+    },
+    outputSchema: GOVERNANCE_WRITE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Schedule Payments Pause",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_admin_nomination_cancel",
+    description:
+      "Cancel the pending registry admin nomination. Refused if there is no pending nomination, or if the active wallet is not the current registry admin. On mainnet, pass confirmMainnet: true. Pass dryRun: true to preview the cancellation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dryRun: {
+          type: "boolean",
+          description: "When true, show the nominee that would be cancelled without signing.",
+        },
+        confirmMainnet: {
+          type: "boolean",
+          description: "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1).",
+        },
+      },
+    },
+    outputSchema: GOVERNANCE_WRITE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Cancel Admin Nomination",
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: false,
