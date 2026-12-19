@@ -20,6 +20,7 @@ import {
 } from "@mindvault/registry-client";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { parseTransportArgs, startHttpTransport } from "./httpTransport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -4805,165 +4806,177 @@ export function normalizeToolResultForTest(name: string, outcome: ToolOutcome) {
   return normalizeToolResult(name, outcome, outputSchemaFor);
 }
 
-const server = new Server(
-  { name: "mindvault", version: "1.0.0" },
-  { capabilities: { tools: {}, prompts: {}, resources: {} } },
-);
+// Builds a MindVault MCP server with every handler registered (#417). Stdio
+// uses one instance; the HTTP transport builds one per session so each session
+// has its own transport, cancellation, and progress wiring.
+function createMindVaultMcpServer(): Server {
+  const server = new Server(
+    { name: "mindvault", version: "1.0.0" },
+    { capabilities: { tools: {}, prompts: {}, resources: {} } },
+  );
 
-// ── MCP resources (#545) ─────────────────────────────────────────────────────
-// The vault catalog is exposed as resources so agents can discover entries
-// (resources/list) and read their public metadata (resources/read) without
-// invoking a tool. URIs are stable: mindvault://resource/<id>. Reads never
-// return gated content — only the public meta endpoint is consulted.
+  // ── MCP resources (#545) ─────────────────────────────────────────────────────
+  // The vault catalog is exposed as resources so agents can discover entries
+  // (resources/list) and read their public metadata (resources/read) without
+  // invoking a tool. URIs are stable: mindvault://resource/<id>. Reads never
+  // return gated content — only the public meta endpoint is consulted.
 
-server.setRequestHandler(ListResourcesRequestSchema, async () => {
-  let catalogResources: McpResource[] = [];
-  try {
-    catalogResources = await listCatalogResources();
-  } catch {
-    logger.warn("MindVault MCP catalog resources unavailable; exposing server metadata only.");
-  }
-  return { resources: [serverMetadataResource(), ...catalogResources] };
-});
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    let catalogResources: McpResource[] = [];
+    try {
+      catalogResources = await listCatalogResources();
+    } catch {
+      logger.warn("MindVault MCP catalog resources unavailable; exposing server metadata only.");
+    }
+    return { resources: [serverMetadataResource(), ...catalogResources] };
+  });
 
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => ({
-  contents: [
-    request.params.uri === SERVER_METADATA_URI
-      ? readServerMetadata(request.params.uri, {
-          activeNetwork: STELLAR_NETWORK,
-          registryId: REGISTRY_CONTRACT_ID || null,
-          toolCapabilityVersion: MCP_TOOL_CAPABILITY_VERSION,
-          status: "running",
-        })
-      : await readCatalogResource(request.params.uri),
-  ],
-}));
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => ({
+    contents: [
+      request.params.uri === SERVER_METADATA_URI
+        ? readServerMetadata(request.params.uri, {
+            activeNetwork: STELLAR_NETWORK,
+            registryId: REGISTRY_CONTRACT_ID || null,
+            toolCapabilityVersion: MCP_TOOL_CAPABILITY_VERSION,
+            status: "running",
+          })
+        : await readCatalogResource(request.params.uri),
+    ],
+  }));
 
-// ListTools is derived from TOOL_DEFINITIONS rather than restated here (#596).
-// The handler used to carry its own copy of the whole list, which had drifted
-// from tools.ts in both directions — six implemented tools were undiscoverable,
-// two advertised tools were missing from the generated docs, and several
-// schemas had lost their field descriptions and optional arguments.
-// `listToolsContract.test.ts` checks this response against the definitions, the
-// argument validator, and the dispatch switch on every run.
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: advertisedTools(process.env),
-}));
+  // ListTools is derived from TOOL_DEFINITIONS rather than restated here (#596).
+  // The handler used to carry its own copy of the whole list, which had drifted
+  // from tools.ts in both directions — six implemented tools were undiscoverable,
+  // two advertised tools were missing from the generated docs, and several
+  // schemas had lost their field descriptions and optional arguments.
+  // `listToolsContract.test.ts` checks this response against the definitions, the
+  // argument validator, and the dispatch switch on every run.
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: advertisedTools(process.env),
+  }));
 
-server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-  const { name, arguments: args = {} } = request.params;
-  const progressToken = request.params._meta?.progressToken;
-  // Settled in `finally`, before the result is returned, so every progress
-  // notification for this call goes out ahead of it and none after (#841).
-  const progress =
-    progressToken != null
-      ? scopeProgressToRequest(
-          createProgressEmitter({ token: progressToken, send: extra.sendNotification }),
-        )
-      : undefined;
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const { name, arguments: args = {} } = request.params;
+    const progressToken = request.params._meta?.progressToken;
+    // Settled in `finally`, before the result is returned, so every progress
+    // notification for this call goes out ahead of it and none after (#841).
+    const progress =
+      progressToken != null
+        ? scopeProgressToRequest(
+            createProgressEmitter({ token: progressToken, send: extra.sendNotification }),
+          )
+        : undefined;
 
-  return withNewCorrelationId(async (correlationId) =>
-    withTracedSpan(
-      {
-        name: `mcp.tool.${name}`,
-        kind: "SERVER",
-        toolName: name,
-        correlationId,
-        root: true,
-        attributes: {
-          "mcp.tool.name": name,
-          "mindvault.correlation_id": correlationId,
+    return withNewCorrelationId(async (correlationId) =>
+      withTracedSpan(
+        {
+          name: `mcp.tool.${name}`,
+          kind: "SERVER",
+          toolName: name,
+          correlationId,
+          root: true,
+          attributes: {
+            "mcp.tool.name": name,
+            "mindvault.correlation_id": correlationId,
+          },
         },
-      },
-      async (traceCtx) => {
-        const startedAt = Date.now();
-        logToolStart(name, args as Record<string, unknown>);
-        try {
-          const result = await measureTool(metrics, name, () =>
-            runCancellable(name, extra?.signal, () =>
-              dispatchToolOutcome(name, args, progress?.emit),
-            ),
-          );
-          logToolSuccess(name, Date.now() - startedAt, { network: STELLAR_NETWORK });
-          // Opt-in structured telemetry stream (#891): one OTLP line to stderr per
-          // tool call when MINDVAULT_METRICS_EXPORT_CONSOLE is set, so a log
-          // collector or otel-collector can tail the export without touching stdout.
-          if (metricsExportToConsoleEnabled(process.env) && metrics.enabled) {
-            console.error(metricsExportLine(metrics.snapshot(), "otlp"));
-          }
-          return attachTraceContext(
-            attachCorrelationId(normalizeToolResult(name, result, outputSchemaFor), correlationId),
-            traceCtx,
-          );
-        } catch (err: any) {
-          const durationMs = Date.now() - startedAt;
-          if (isToolCanceled(err)) {
-            logToolError(name, durationMs, err, { errorCategory: "canceled" });
-            const transaction =
-              name === "mindvault_tx_status" && typeof args.txHash === "string"
-                ? { hash: args.txHash, status: "IN_PROGRESS" }
-                : undefined;
+        async (traceCtx) => {
+          const startedAt = Date.now();
+          logToolStart(name, args as Record<string, unknown>);
+          try {
+            const result = await measureTool(metrics, name, () =>
+              runCancellable(name, extra?.signal, () =>
+                dispatchToolOutcome(name, args, progress?.emit),
+              ),
+            );
+            logToolSuccess(name, Date.now() - startedAt, { network: STELLAR_NETWORK });
+            // Opt-in structured telemetry stream (#891): one OTLP line to stderr per
+            // tool call when MINDVAULT_METRICS_EXPORT_CONSOLE is set, so a log
+            // collector or otel-collector can tail the export without touching stdout.
+            if (metricsExportToConsoleEnabled(process.env) && metrics.enabled) {
+              console.error(metricsExportLine(metrics.snapshot(), "otlp"));
+            }
             return attachTraceContext(
-              attachCorrelationId(canceledToolResult(name, transaction), correlationId),
+              attachCorrelationId(
+                normalizeToolResult(name, result, outputSchemaFor),
+                correlationId,
+              ),
               traceCtx,
             );
+          } catch (err: any) {
+            const durationMs = Date.now() - startedAt;
+            if (isToolCanceled(err)) {
+              logToolError(name, durationMs, err, { errorCategory: "canceled" });
+              const transaction =
+                name === "mindvault_tx_status" && typeof args.txHash === "string"
+                  ? { hash: args.txHash, status: "IN_PROGRESS" }
+                  : undefined;
+              return attachTraceContext(
+                attachCorrelationId(canceledToolResult(name, transaction), correlationId),
+                traceCtx,
+              );
+            }
+            const mapped = mappedErrorOf(err);
+            logToolError(name, durationMs, err, {
+              errorCategory: mapped?.category,
+              httpStatus: mapped?.status,
+            });
+            return attachTraceContext(
+              attachCorrelationId(
+                {
+                  content: [
+                    {
+                      type: "text",
+                      text: `Error: ${safeErrorMessage(err)}${traceSuffix(traceCtx.traceId)}`,
+                    },
+                  ],
+                  isError: true,
+                  ...(mapped && !outputSchemaFor(name)
+                    ? {
+                        structuredContent: {
+                          troubleshooting: troubleshootingHint(mapped, traceCtx.traceId),
+                          traceId: traceCtx.traceId,
+                        },
+                      }
+                    : {}),
+                },
+                correlationId,
+              ),
+              traceCtx,
+            );
+          } finally {
+            await progress?.settle();
           }
-          const mapped = mappedErrorOf(err);
-          logToolError(name, durationMs, err, {
-            errorCategory: mapped?.category,
-            httpStatus: mapped?.status,
-          });
-          return attachTraceContext(
-            attachCorrelationId(
-              {
-                content: [
-                  {
-                    type: "text",
-                    text: `Error: ${safeErrorMessage(err)}${traceSuffix(traceCtx.traceId)}`,
-                  },
-                ],
-                isError: true,
-                ...(mapped && !outputSchemaFor(name)
-                  ? {
-                      structuredContent: {
-                        troubleshooting: troubleshootingHint(mapped, traceCtx.traceId),
-                        traceId: traceCtx.traceId,
-                      },
-                    }
-                  : {}),
-              },
-              correlationId,
-            ),
-            traceCtx,
-          );
-        } finally {
-          await progress?.settle();
-        }
-      },
-    ),
-  );
-});
+        },
+      ),
+    );
+  });
 
-server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-  prompts: PROMPT_DEFINITIONS.map((p) => ({
-    name: p.name,
-    description: p.description,
-    arguments: p.arguments.map((a) => ({
-      name: a.name,
-      description: a.description,
-      required: a.required,
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: PROMPT_DEFINITIONS.map((p) => ({
+      name: p.name,
+      description: p.description,
+      arguments: p.arguments.map((a) => ({
+        name: a.name,
+        description: a.description,
+        required: a.required,
+      })),
     })),
-  })),
-}));
+  }));
 
-server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-  const { name, arguments: args = {} } = request.params;
-  const result = getPrompt(name, args as Record<string, string | undefined>);
-  return {
-    description: result.description,
-    messages: result.messages,
-  };
-});
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+    const result = getPrompt(name, args as Record<string, string | undefined>);
+    return {
+      description: result.description,
+      messages: result.messages,
+    };
+  });
+
+  return server;
+}
+
+const server = createMindVaultMcpServer();
 
 if (!process.env.VITEST && !MOCK) {
   void checkContractBindings({
@@ -4997,24 +5010,69 @@ async function shutdown(signal: string): Promise<void> {
   process.exit(exitCode);
 }
 
-if (!process.env.VITEST) {
-  installStdioGuard();
-  const transport = new StdioServerTransport();
+// Streamable HTTP mode (#417): `--transport http --port <n>` with a bearer
+// token in MCP_HTTP_AUTH_TOKEN. Bound to 127.0.0.1 by default. Diagnostics go
+// to stderr because stdout is not used by this transport.
+async function startHttpMode(host: string, port: number): Promise<void> {
+  const log = (message: string) => process.stderr.write(`[mindvault-mcp] ${message}\n`);
+  let running: Awaited<ReturnType<typeof startHttpTransport>>;
+  try {
+    running = await startHttpTransport({
+      createServer: createMindVaultMcpServer,
+      authToken: process.env.MCP_HTTP_AUTH_TOKEN ?? "",
+      host,
+      port,
+      log,
+    });
+  } catch (error) {
+    log(
+      `failed to start HTTP transport: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
+  log(`listening on ${running.url}`);
 
-  transport.onclose = () => shutdown("transport-close");
-  transport.onerror = () => shutdown("transport-error");
+  let stopping = false;
+  const stop = async (signal: string): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    try {
+      saveState();
+      await running.close();
+    } catch {
+      void 0;
+    }
+    process.exit(signal === "SIGINT" ? 130 : 0);
+  };
+  process.on("SIGINT", () => void stop("SIGINT"));
+  process.on("SIGTERM", () => void stop("SIGTERM"));
 
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-
-  process.stdin.on("end", () => shutdown("stdin-EOF"));
-
-  // Best-effort catalog cache pre-warm (#882). Fire-and-forget: never blocks
-  // startup and never crashes the process if the API is unreachable — a
-  // failed pre-warm just means the first mindvault_browse pays the normal
-  // cold-cache cost, which is the status quo this is improving on, not a
-  // regression.
   prewarmCatalogCache().catch(() => {});
+}
 
-  await server.connect(transport);
+if (!process.env.VITEST) {
+  const mode = parseTransportArgs(process.argv.slice(2));
+  if (mode.kind === "http") {
+    await startHttpMode(mode.host, mode.port);
+  } else {
+    installStdioGuard();
+    const transport = new StdioServerTransport();
+
+    transport.onclose = () => shutdown("transport-close");
+    transport.onerror = () => shutdown("transport-error");
+
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+    process.stdin.on("end", () => shutdown("stdin-EOF"));
+
+    // Best-effort catalog cache pre-warm (#882). Fire-and-forget: never blocks
+    // startup and never crashes the process if the API is unreachable — a
+    // failed pre-warm just means the first mindvault_browse pays the normal
+    // cold-cache cost, which is the status quo this is improving on, not a
+    // regression.
+    prewarmCatalogCache().catch(() => {});
+
+    await server.connect(transport);
+  }
 }
