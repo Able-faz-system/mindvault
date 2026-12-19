@@ -433,6 +433,7 @@ pub const ERROR_SCHEMA: &[(u32, &str, &str)] = &[
     (56, "AssetAlreadySupported", "`add_supported_asset` was called for an asset already on the allowlist."),
     (57, "AssetListFull", "`add_supported_asset` would exceed `MAX_SUPPORTED_ASSETS`."),
     (59, "InsufficientClaimable", "`claim_balance` asked for more than the recipient's accrued balance for that asset."),
+    (61, "ReentrantCall", "A guarded payment, refund, or lease entry point was re-entered while its reentrancy lock was held (`settle_payment`, `record_creator_refund`, `buy_lease`)."),
     (60, "ArithmeticOverflow", "A checked addition on a claimable balance overflowed `i128`."),
     (58, "AssetMismatch", "The asset supplied to a payment or lease does not match the resource's configured asset."),
     (54, "InvalidRepairCursor", "`repair_index_chunk` received a cursor past the current `Count`, which would claim index slots the repair never wrote."),
@@ -1076,6 +1077,10 @@ pub enum AuxKey {
     /// Cumulative resale royalty capture audit summary for a resource. Value
     /// type: `ResaleRoyaltySummary`.
     ResaleRoyaltySummary(String),
+    /// Reentrancy lock for guarded payment, refund and lease entry points (#398).
+    /// Lives in temporary storage and exists only for the duration of one call.
+    /// Value type: `bool`.
+    ReentrancyLock,
 }
 
 /// Sibling key enum for the multi-asset payment allowlist (#396). Kept out of
@@ -1522,6 +1527,9 @@ pub enum Error {
     InsufficientClaimable = 59,
     /// A checked addition on a claimable balance overflowed `i128`.
     ArithmeticOverflow = 60,
+    /// A guarded payment, refund, or lease entry point was re-entered while its
+    /// reentrancy lock was held.
+    ReentrantCall = 61,
 }
 
 mod admin_nomination_cancel;
@@ -4362,6 +4370,14 @@ impl VaultRegistry {
     /// (with `state: Settled`) so off-chain indexers can confirm settlement
     /// without reading contract storage.
     pub fn settle_payment(env: Env, settler: Address, receipt_id: String) -> Result<(), Error> {
+        Self::enter_guard(&env)?;
+        let result = Self::settle_payment_body(env.clone(), settler, receipt_id);
+        Self::exit_guard(&env);
+        result
+    }
+
+    /// Body of `settle_payment`, run under the reentrancy guard (#398).
+    fn settle_payment_body(env: Env, settler: Address, receipt_id: String) -> Result<(), Error> {
         settler.require_auth();
         if !Self::is_settler(env.clone(), settler) {
             return Err(Error::NotSettler);
@@ -4507,6 +4523,30 @@ impl VaultRegistry {
     /// The transfer must already have occurred; the registry stores its hash
     /// as an audit anchor and does not custody or move USDC.
     pub fn record_creator_refund(
+        env: Env,
+        creator: Address,
+        refund_id: String,
+        payment_receipt_id: String,
+        recipient: Address,
+        amount: i128,
+        tx_hash: String,
+    ) -> Result<(), Error> {
+        Self::enter_guard(&env)?;
+        let result = Self::record_creator_refund_body(
+            env.clone(),
+            creator,
+            refund_id,
+            payment_receipt_id,
+            recipient,
+            amount,
+            tx_hash,
+        );
+        Self::exit_guard(&env);
+        result
+    }
+
+    /// Body of `record_creator_refund`, run under the reentrancy guard (#398).
+    fn record_creator_refund_body(
         env: Env,
         creator: Address,
         refund_id: String,
@@ -5249,6 +5289,21 @@ impl VaultRegistry {
     /// or unexpired active lease on the resource (`LeaseAlreadyActive`); an
     /// expired or revoked lease is replaced. Emits `lease`.
     pub fn buy_lease(
+        env: Env,
+        holder: Address,
+        resource_id: String,
+        tier: LeaseTier,
+        amount: i128,
+        tx_hash: String,
+    ) -> Result<Lease, Error> {
+        Self::enter_guard(&env)?;
+        let result = Self::buy_lease_body(env.clone(), holder, resource_id, tier, amount, tx_hash);
+        Self::exit_guard(&env);
+        result
+    }
+
+    /// Body of `buy_lease`, run under the reentrancy guard (#398).
+    fn buy_lease_body(
         env: Env,
         holder: Address,
         resource_id: String,
@@ -6238,6 +6293,22 @@ impl VaultRegistry {
         env.storage().persistent().set(&key, &next);
         Self::bump_persistent(env, &key);
         Ok(())
+    }
+
+    /// Take the reentrancy lock for a guarded entry point (#398). Fails with
+    /// `ReentrantCall` if it is already held. The lock lives in temporary
+    /// storage and is released by `exit_guard` on every path, including errors.
+    fn enter_guard(env: &Env) -> Result<(), Error> {
+        let key = AuxKey::ReentrancyLock;
+        if env.storage().temporary().has(&key) {
+            return Err(Error::ReentrantCall);
+        }
+        env.storage().temporary().set(&key, &true);
+        Ok(())
+    }
+
+    fn exit_guard(env: &Env) {
+        env.storage().temporary().remove(&AuxKey::ReentrancyLock);
     }
 
     fn load_supported_assets(env: &Env) -> Vec<Address> {

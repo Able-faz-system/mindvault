@@ -699,6 +699,7 @@ if (page.next_cursor !== null) {
 | `58` | `AssetMismatch` | The asset supplied to a payment or lease does not match the resource's configured asset. |
 | `59` | `InsufficientClaimable` | `claim_balance` asked for more than the recipient's accrued balance for that asset. |
 | `60` | `ArithmeticOverflow` | A checked addition on a claimable balance overflowed `i128`. |
+| `61` | `ReentrantCall` | A guarded payment, refund, or lease entry point (`settle_payment`, `record_creator_refund`, `buy_lease`) was re-entered while its reentrancy lock was held. |
 
 #### Error budget
 
