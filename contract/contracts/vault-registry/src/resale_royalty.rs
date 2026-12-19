@@ -21,7 +21,7 @@
 //! `RESOURCE_SCHEMA_VERSION`) stays unchanged and resources that never opt in
 //! preserve 100 % backwards-compatible transfer behavior.
 
-use soroban_sdk::{contracttype, symbol_short, Address, Env, String};
+use soroban_sdk::{contracttype, Address, Env, String};
 
 use crate::{AuxKey, Error, VaultRegistry, FEE_BPS_DENOM, MAX_PRICE};
 
@@ -172,7 +172,7 @@ pub(crate) fn set(
     };
 
     env.events().publish(
-        (symbol_short!("setresroy"), id.clone()),
+        (crate::events::TOPIC_SETRESROY, id.clone()),
         ResaleRoyaltyUpdated {
             id,
             original_creator,
@@ -343,7 +343,7 @@ pub(crate) fn on_ownership_transfer(
     VaultRegistry::bump_persistent(env, &sum_key);
 
     env.events().publish(
-        (symbol_short!("resaleroy"), id.clone()),
+        (crate::events::TOPIC_RESALEROY, id.clone()),
         ResaleRoyaltyCaptured {
             id: id.clone(),
             from: previous_owner.clone(),
