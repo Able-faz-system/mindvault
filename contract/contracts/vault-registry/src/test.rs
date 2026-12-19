@@ -11628,3 +11628,4 @@ include!("test/scheduled_pause.rs");
 include!("test/top_tags.rs");
 include!("test/metadata_pointers.rs");
 include!("test/event_golden.rs");
+include!("test/state_migration.rs");

@@ -118,6 +118,16 @@ struct from `src/role_events.rs`.
 | `reindex`  | `(reindex, <old_count>)` | `repair_index`, `repair_index_chunk`  | new length or end cursor                      |
 | `retagidx` | `(retagidx,)`            | `repair_tag_index`                    | length                                        |
 
+## Migration
+
+| Topic      | Topics           | Emitted by                 | Payload                |
+| ---------- | ---------------- | -------------------------- | ---------------------- |
+| `migbegin` | `(migbegin,)`    | `begin_migration`          | admin                  |
+| `migimp`   | `(migimp, <id>)` | `import_migrated_resource` | source `version` (u32) |
+| `migfin`   | `(migfin,)`      | `finalize_migration`       | admin                  |
+
+See `docs/contract-state-migration.md` for the migration procedure.
+
 ## Notes for indexers
 
 - Some topics are shared across lifecycle paths (for example `transfer` and

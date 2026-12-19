@@ -1057,6 +1057,8 @@ pub enum AuxKey {
     /// Cumulative resale royalty capture audit summary for a resource. Value
     /// type: `ResaleRoyaltySummary`.
     ResaleRoyaltySummary(String),
+    /// Migration window state (`MigrationState`). Absent until `begin_migration`.
+    MigrationState,
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -1468,6 +1470,12 @@ pub enum Error {
     /// A `repair_index_chunk` cursor exceeded the current `Count`, which would
     /// claim index slots the repair never wrote.
     InvalidRepairCursor = 54,
+    /// An import or digest-related call was made before `begin_migration`.
+    MigrationNotActive = 55,
+    /// The migration window is finalized; import entrypoints are permanently closed.
+    MigrationFinalized = 56,
+    /// A migrated record failed schema, revision, listing or tag integrity checks.
+    MigrationIntegrityFailed = 57,
 }
 
 mod admin_nomination_cancel;
@@ -1483,6 +1491,8 @@ pub use resale_royalty::{
 };
 mod role_inventory;
 pub use role_inventory::{RoleKind, RolePage, MAX_ROLE_MEMBERS, ROLE_PAGE_CAP};
+mod migration;
+pub use migration::{MigrationState, MIGRATION_DIGEST_DOMAIN};
 
 #[contract]
 pub struct VaultRegistry;
@@ -4168,6 +4178,53 @@ impl VaultRegistry {
             .instance()
             .get(&DataKey::Settler(address))
             .unwrap_or(false)
+    }
+
+    // ─── Verifiable full-state migration (#413) ───────────────────────────────
+
+    /// Open the admin-only migration import window. Idempotent while the window
+    /// is open; refused with `MigrationFinalized` once finalized.
+    pub fn begin_migration(env: Env, admin: Address) -> Result<(), Error> {
+        Self::require_current_admin(&env, &admin)?;
+        migration::begin(&env, &admin)
+    }
+
+    /// Import one full `Resource` record during an open migration window.
+    /// Records must arrive in source catalog order so destination catalog
+    /// indexes match the source. Fails with `MigrationNotActive` before
+    /// `begin_migration`, `MigrationFinalized` after `finalize_migration`, and
+    /// `MigrationIntegrityFailed` for inconsistent records.
+    pub fn import_migrated_resource(
+        env: Env,
+        admin: Address,
+        resource: Resource,
+    ) -> Result<(), Error> {
+        Self::require_current_admin(&env, &admin)?;
+        migration::import(&env, resource)
+    }
+
+    /// Permanently close the migration import window. Irreversible.
+    pub fn finalize_migration(env: Env, admin: Address) -> Result<(), Error> {
+        Self::require_current_admin(&env, &admin)?;
+        migration::finalize(&env, &admin)
+    }
+
+    /// The current migration state, or `None` if no migration has begun.
+    pub fn migration_state(env: Env) -> Option<MigrationState> {
+        migration::read_state(&env)
+    }
+
+    /// Deterministic SHA-256 chain digest over the catalog page starting at
+    /// `start_id` with at most `limit` entries (capped at `LIST_PAGE_CAP`).
+    /// Returns `(digest, next_start_id)`; `next_start_id` is `None` on the last
+    /// page. Compare source and destination digests page by page to verify a
+    /// migration.
+    pub fn export_state_digest_page(
+        env: Env,
+        start_id: u32,
+        limit: u32,
+    ) -> Result<(BytesN<32>, Option<u32>), Error> {
+        migration::export_page(&env, start_id, limit)
     }
 
     // ─── Escrow-ready payment state ───────────────────────────────────────────

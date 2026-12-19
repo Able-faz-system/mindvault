@@ -140,3 +140,10 @@ pub const TOPIC_TXFRTERMS: Symbol = symbol_short!("txfrterms");
 pub fn topic_pause_until(env: &Env) -> Symbol {
     Symbol::new(env, "pause_until")
 }
+
+/// Topic symbol `migbegin` (migration import window opened).
+pub const TOPIC_MIGBEGIN: Symbol = symbol_short!("migbegin");
+/// Topic symbol `migimp` (migrated resource imported).
+pub const TOPIC_MIGIMP: Symbol = symbol_short!("migimp");
+/// Topic symbol `migfin` (migration import window finalized).
+pub const TOPIC_MIGFIN: Symbol = symbol_short!("migfin");

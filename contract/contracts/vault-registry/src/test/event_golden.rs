@@ -67,11 +67,14 @@ fn event_topic_symbols_match_golden_snapshot() {
         (crate::events::TOPIC_TRANSFER, "transfer"),
         (crate::events::TOPIC_TTLEXT, "ttlext"),
         (crate::events::TOPIC_UNFLAG, "unflag"),
-        (crate::events::TOPIC_UPDMETA, "updmeta"),
         (crate::events::TOPIC_VERIFY, "verify"),
+        (crate::events::TOPIC_UPDMETA, "updmeta"),
         (crate::events::TOPIC_VERROT, "verrot"),
+        (crate::events::TOPIC_MIGBEGIN, "migbegin"),
+        (crate::events::TOPIC_MIGIMP, "migimp"),
+        (crate::events::TOPIC_MIGFIN, "migfin"),
     ];
-    assert_eq!(golden.len(), 56);
+    assert_eq!(golden.len(), 59);
     for (topic, expected) in golden {
         assert_eq!(*topic, Symbol::new(&env, expected), "topic drift: {}", expected);
     }
