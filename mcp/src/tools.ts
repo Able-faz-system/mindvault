@@ -38,6 +38,9 @@ import {
   ONCHAIN_MUTATION_OUTPUT_SCHEMA,
   LEASE_BUY_OUTPUT_SCHEMA,
   LEASE_STATUS_OUTPUT_SCHEMA,
+  LEASE_QUOTE_OUTPUT_SCHEMA,
+  LEASE_RENEW_OUTPUT_SCHEMA,
+  LEASE_LIST_OUTPUT_SCHEMA,
   PENDING_TRANSFER_OUTPUT_SCHEMA,
   PORTFOLIO_HEALTH_OUTPUT_SCHEMA,
   PREVIEW_OUTPUT_SCHEMA,
@@ -651,6 +654,160 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_lease_quote",
+    description:
+      "Quote the on-chain price of a time-limited access lease on a resource for a tier (hour, day, or week) without paying or writing on-chain. Returns the creator, price in USDC, and the number of ledgers the tier grants. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description: "The resource ID to quote. Letters, digits, dot, dash, or underscore.",
+          examples: ["cm7x8y9z"],
+        },
+        tier: {
+          type: "string",
+          enum: ["hour", "day", "week"],
+          description: "Lease duration tier: hour (720 ledgers), day (17280), or week (120960).",
+          examples: ["day"],
+        },
+      },
+      required: ["resourceId", "tier"],
+    },
+    outputSchema: LEASE_QUOTE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Quote Lease Price",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_lease_buy",
+    description:
+      "Buy a time-limited access lease on a resource: pay the creator in USDC for the chosen tier, then record the lease on the vault registry contract with the payment hash. The lease stays Pending until a settler confirms the payment; poll mindvault_lease_status. Spends USDC. Payments above MINDVAULT_MAX_AUTO_PAY_USDC require maxAutoPayUsdc. On mainnet, pass confirmMainnet: true. Pass dryRun: true to preview without paying.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description: "The resource ID to lease. Letters, digits, dot, dash, or underscore.",
+          examples: ["cm7x8y9z"],
+        },
+        tier: {
+          type: "string",
+          enum: ["hour", "day", "week"],
+          description: "Lease duration tier: hour, day, or week.",
+          examples: ["day"],
+        },
+        dryRun: {
+          type: "boolean",
+          description: "When true, quote and list the steps without paying or writing on-chain.",
+        },
+        maxAutoPayUsdc: {
+          type: "string",
+          description:
+            "Maximum automatic payment in USDC for this call. Required when the price exceeds MINDVAULT_MAX_AUTO_PAY_USDC; must be at least the quoted price.",
+          examples: ["25.00"],
+        },
+        confirmMainnet: {
+          type: "boolean",
+          description:
+            "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Confirms this payment on the public Stellar network.",
+        },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
+      },
+      required: ["resourceId", "tier"],
+    },
+    outputSchema: LEASE_BUY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Buy Lease",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_lease_renew",
+    description:
+      "Extend the agent wallet's active lease on a resource by paying the creator in USDC for another tier window, then recording the renewal on the vault registry contract. Fails if the lease is missing or already expired (buy a new one with mindvault_lease_buy). Spends USDC. Honours maxAutoPayUsdc, confirmMainnet, and dryRun like mindvault_lease_buy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description: "The resource ID whose active lease to extend.",
+          examples: ["cm7x8y9z"],
+        },
+        tier: {
+          type: "string",
+          enum: ["hour", "day", "week"],
+          description: "Renewal window to buy: hour, day, or week.",
+          examples: ["week"],
+        },
+        dryRun: {
+          type: "boolean",
+          description:
+            "When true, check the active lease, quote the price, and list the steps without paying.",
+        },
+        maxAutoPayUsdc: {
+          type: "string",
+          description: "Maximum automatic payment in USDC for this call.",
+          examples: ["25.00"],
+        },
+        confirmMainnet: {
+          type: "boolean",
+          description: "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1).",
+        },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
+      },
+      required: ["resourceId", "tier"],
+    },
+    outputSchema: LEASE_RENEW_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Renew Lease",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "mindvault_lease_list",
+    description:
+      "List the active, unexpired access leases held by an address (defaults to the agent wallet), one page at a time. Each lease includes its tier, state, expiry ledger, and an estimated expiry time. Read-only; no payment.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        holder: {
+          type: "string",
+          description: "Optional holder address (G… key). Defaults to the active agent wallet.",
+        },
+        cursor: {
+          type: "integer",
+          minimum: 0,
+          description: "Pagination cursor from a previous nextCursor. Defaults to 0.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          description: "Maximum leases per page (capped at 20). Defaults to 20.",
+        },
+      },
+    },
+    outputSchema: LEASE_LIST_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "List Leases",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
     },
   },
   {

@@ -299,7 +299,7 @@ import {
   cancelTransfer,
 } from "./tools/publish.js";
 export { acceptTransfer, cancelTransfer };
-import { buyLease, leaseStatus } from "./tools/leases.js";
+import { buyLease, leaseList, leaseQuote, leaseRenew, leaseStatus } from "./tools/leases.js";
 import { subscribeResource } from "./resourceSubscriptionTool.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -4452,6 +4452,8 @@ const STATE_MUTATING_TOOLS = new Set([
   "mindvault_publish_batch",
   "mindvault_buy",
   "mindvault_buy_lease",
+  "mindvault_lease_buy",
+  "mindvault_lease_renew",
   "mindvault_register_onchain",
   "mindvault_update_metadata",
   "mindvault_set_price",
@@ -4638,6 +4640,26 @@ async function dispatchToolOutcome(
         });
       case "mindvault_lease_status":
         return leaseStatus(requiredString(args, "resourceId"), optionalString(args, "holder"));
+      case "mindvault_lease_quote":
+        return leaseQuote(requiredString(args, "resourceId"), requiredString(args, "tier"));
+      case "mindvault_lease_buy":
+        return buyLease(requiredString(args, "resourceId"), requiredString(args, "tier"), {
+          dryRun: flag(args, "dryRun"),
+          maxAutoPayUsdc: optionalString(args, "maxAutoPayUsdc"),
+          onProgress,
+        });
+      case "mindvault_lease_renew":
+        return leaseRenew(requiredString(args, "resourceId"), requiredString(args, "tier"), {
+          dryRun: flag(args, "dryRun"),
+          maxAutoPayUsdc: optionalString(args, "maxAutoPayUsdc"),
+          onProgress,
+        });
+      case "mindvault_lease_list":
+        return leaseList(
+          optionalString(args, "holder"),
+          optionalInt(args, "cursor", 0),
+          optionalInt(args, "limit", 20),
+        );
       case "mindvault_purchase_history":
         return purchaseHistoryTool(rawRecord);
       case "mindvault_purchase_status":

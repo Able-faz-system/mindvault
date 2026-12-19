@@ -45,6 +45,8 @@ export const MAINNET_GATED_TOOLS = [
   "mindvault_publish_batch",
   "mindvault_buy",
   "mindvault_buy_lease",
+  "mindvault_lease_buy",
+  "mindvault_lease_renew",
   "mindvault_register_onchain",
   "mindvault_reset",
   "mindvault_update_metadata",

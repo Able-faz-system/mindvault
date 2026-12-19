@@ -18,6 +18,8 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   "mindvault_register_onchain",
   "mindvault_buy",
   "mindvault_buy_lease",
+  "mindvault_lease_buy",
+  "mindvault_lease_renew",
 ]);
 
 /** True when a failure leaves it unknown whether the server committed. */

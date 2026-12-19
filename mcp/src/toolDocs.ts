@@ -63,6 +63,10 @@ export function groupOf(name: string): string {
       "mindvault_buy",
       "mindvault_buy_lease",
       "mindvault_lease_status",
+      "mindvault_lease_quote",
+      "mindvault_lease_buy",
+      "mindvault_lease_renew",
+      "mindvault_lease_list",
     ].includes(name)
   )
     return "Publishing & Buying";
