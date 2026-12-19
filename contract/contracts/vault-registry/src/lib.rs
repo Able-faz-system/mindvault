@@ -1491,6 +1491,7 @@ pub use resale_royalty::{
 };
 mod role_inventory;
 pub use role_inventory::{RoleKind, RolePage, MAX_ROLE_MEMBERS, ROLE_PAGE_CAP};
+mod math;
 mod migration;
 pub use migration::{MigrationState, MIGRATION_DIGEST_DOMAIN};
 
@@ -4585,7 +4586,7 @@ impl VaultRegistry {
         if env.storage().persistent().has(&key) {
             Self::bump_persistent(&env, &key);
         }
-        Ok(payment.amount.saturating_sub(refunded))
+        Ok(math::remaining_refundable(payment.amount, refunded))
     }
 
     /// Exclusive ledger deadline for creator refunds of a settled payment.

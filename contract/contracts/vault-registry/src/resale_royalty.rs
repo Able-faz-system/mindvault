@@ -23,7 +23,7 @@
 
 use soroban_sdk::{contracttype, Address, Env, String};
 
-use crate::{AuxKey, Error, VaultRegistry, FEE_BPS_DENOM, MAX_PRICE};
+use crate::{AuxKey, Error, VaultRegistry, MAX_PRICE};
 
 /// Upper bound on creator opt-in resale royalty in basis points: 10 % (1,000 bp).
 pub const MAX_RESALE_ROYALTY_BPS: u32 = 1_000;
@@ -104,10 +104,7 @@ pub struct ResaleRoyaltyUpdated {
 
 /// Exact integer floor calculation matching `fee_split_preview.rs`.
 pub(crate) fn compute_fee(basis_amount: i128, royalty_bps: u32) -> i128 {
-    if basis_amount <= 0 || royalty_bps == 0 {
-        return 0;
-    }
-    basis_amount.saturating_mul(i128::from(royalty_bps)) / i128::from(FEE_BPS_DENOM)
+    crate::math::royalty_fee(basis_amount, royalty_bps)
 }
 
 /// Configure, update, or clear (`royalty_bps == 0`) opt-in resale royalty for
