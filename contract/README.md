@@ -400,6 +400,8 @@ See [`docs/adr-fee-config.md`](../docs/adr-fee-config.md) for the full design ra
 | `get_resource_asset(resource_id)` | — | `resource_id: String` | `Result<Option<Address>, Error>` | Read a resource's settlement asset. `None` means default USDC, including every resource registered before the allowlist existed. |
 | `record_payment_with_asset(settler, receipt_id, resource_id, payer, amount, tx_hash, asset)` | `settler` + `payer` | As `record_payment`, plus `asset: Option<Address>` | `Result<(), Error>` | Record a payment in an explicit asset. Validates the asset (allowlisted and equal to the resource's configured asset) before writing; stores the asset on the receipt. `None` is the default USDC path. |
 | `buy_lease_with_asset(holder, resource_id, tier, amount, tx_hash, asset)` | `holder` | As `buy_lease`, plus `asset: Option<Address>` | `Result<Lease, Error>` | Validates the asset with the same rules as `record_payment_with_asset`, then delegates to `buy_lease`. The lease record does not persist the asset. |
+| `get_claimable_balance(recipient, asset)` | — | `recipient: Address`; `asset: Option<Address>` (`None` = default USDC) | `i128` | Return the pull-claimable balance for `(recipient, asset)`, or `0`. Balances accrue when `settle_payment` runs: the creator gets the creator remainder, the royalty recipient gets the royalty, and the global fee recipient gets the recipient fee. A burn or charity destination fee is not claimable. |
+| `claim_balance(recipient, asset, amount)` | `recipient` | `recipient: Address`; `asset: Option<Address>`; `amount: i128` — `> 0` | `Result<i128, Error>` | Debit `amount` from the caller's claimable balance and return the remaining balance. Errors `InvalidPaymentAmount` for `amount <= 0` and `InsufficientClaimable` when the balance is too low. The registry holds no funds, so this debits the ledger and the payout is made by the settlement system. Emits `claimed`. |
 
 #### Refund flow
 
@@ -695,6 +697,8 @@ if (page.next_cursor !== null) {
 | `56` | `AssetAlreadySupported` | `add_supported_asset` was called for an asset already on the allowlist. |
 | `57` | `AssetListFull` | `add_supported_asset` would exceed `MAX_SUPPORTED_ASSETS`. |
 | `58` | `AssetMismatch` | The asset supplied to a payment or lease does not match the resource's configured asset. |
+| `59` | `InsufficientClaimable` | `claim_balance` asked for more than the recipient's accrued balance for that asset. |
+| `60` | `ArithmeticOverflow` | A checked addition on a claimable balance overflowed `i128`. |
 
 #### Error budget
 
@@ -811,6 +815,7 @@ apart, so update all three together.
 | `setfee`    | `FeeConfigUpdated { old_config, new_config }`                                            | `set_fee_config()` or `set_fee_recipient()` succeeds       |
 | `setdest`   | `FeeDestinationUpdated { old_destination, new_destination, ledger }`                    | `set_fee_destination()` succeeds                          |
 | `ttlext`    | `()`                                                                                     | `extend_resource_ttl()` succeeds                           |
+| `claimed`  | `(Option<Address>, i128, i128)`: `(asset, amount, remaining)` | `claim_balance()` succeeds (`topics: (claimed, recipient)`) |
 | `txfrterms` | `TransferWithTermsEvent { id, previous_owner, new_owner, terms_hash, attestation_reset }` | `transfer_ownership_with_terms()` succeeds                |
 
 The `setlisted` event payload is a two-element tuple `(old_listed, new_listed)` so

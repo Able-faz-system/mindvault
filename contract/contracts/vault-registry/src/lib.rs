@@ -363,6 +363,9 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("get_resource_asset", "—"),
     ("record_payment_with_asset", "settler + payer"),
     ("buy_lease_with_asset", "holder"),
+    // ── Pull-based claimable balances (#397) ──────────────────────────────
+    ("get_claimable_balance", "—"),
+    ("claim_balance", "recipient"),
 ];
 
 /// Canonical list of every error code this contract can return, paired with
@@ -429,6 +432,8 @@ pub const ERROR_SCHEMA: &[(u32, &str, &str)] = &[
     (55, "AssetNotSupported", "A payment or lease named an asset that is not on the allowlist, or `remove_supported_asset` targeted an unlisted asset."),
     (56, "AssetAlreadySupported", "`add_supported_asset` was called for an asset already on the allowlist."),
     (57, "AssetListFull", "`add_supported_asset` would exceed `MAX_SUPPORTED_ASSETS`."),
+    (59, "InsufficientClaimable", "`claim_balance` asked for more than the recipient's accrued balance for that asset."),
+    (60, "ArithmeticOverflow", "A checked addition on a claimable balance overflowed `i128`."),
     (58, "AssetMismatch", "The asset supplied to a payment or lease does not match the resource's configured asset."),
     (54, "InvalidRepairCursor", "`repair_index_chunk` received a cursor past the current `Count`, which would claim index slots the repair never wrote."),
 ];
@@ -559,6 +564,7 @@ pub const EVENT_SCHEMA: &[(&str, &str)] = &[
         "FeeDestinationUpdated { old_destination, new_destination, ledger }",
     ),
     ("ttlext", "()"),
+    ("claimed", "(Option<Address>, i128, i128): (asset, amount, remaining)"),
     (
         "txfrterms",
         "TransferWithTermsEvent { id, previous_owner, new_owner, terms_hash, attestation_reset }",
@@ -1086,6 +1092,10 @@ pub enum AssetKey {
     /// Settlement asset recorded on a payment receipt. Absent means default USDC.
     /// Value type: `Address`.
     PaymentAsset(String),
+    /// Pull-claimable settlement balance for `(recipient, asset)`; `None` asset is
+    /// default USDC. Accrued by `settle_payment`, drained by `claim_balance`.
+    /// Value type: `i128` (asset base units).
+    Claimable(Address, Option<Address>),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -1508,6 +1518,10 @@ pub enum Error {
     /// configured for the resource (the default USDC path is only valid for
     /// resources with no configured asset).
     AssetMismatch = 58,
+    /// `claim_balance` asked for more than the recipient's accrued balance.
+    InsufficientClaimable = 59,
+    /// A checked addition on a claimable balance overflowed `i128`.
+    ArithmeticOverflow = 60,
 }
 
 mod admin_nomination_cancel;
@@ -4384,6 +4398,7 @@ impl VaultRegistry {
             Self::bump_persistent(&env, &recipient_key);
         }
 
+        Self::credit_settlement_balances(&env, &receipt_id, &receipt.resource_id, receipt.amount)?;
         env.events()
             .publish((symbol_short!("settle"), receipt_id), receipt);
         Ok(())
@@ -5658,6 +5673,58 @@ impl VaultRegistry {
         Self::buy_lease(env, holder, resource_id, tier, amount, tx_hash)
     }
 
+    // ── Issue #397: pull-based claimable balances ─────────────────────────
+
+    /// Return the claimable balance for `(recipient, asset)`. `asset = None` is
+    /// default USDC. Returns `0` when nothing has accrued. Bumps the entry on read.
+    pub fn get_claimable_balance(env: Env, recipient: Address, asset: Option<Address>) -> i128 {
+        let key = AssetKey::Claimable(recipient, asset);
+        match env.storage().persistent().get::<AssetKey, i128>(&key) {
+            Some(balance) => {
+                Self::bump_persistent(&env, &key);
+                balance
+            }
+            None => 0,
+        }
+    }
+
+    /// Debit `amount` from the caller's claimable balance for `asset` and
+    /// return the remaining balance. Requires the recipient's auth.
+    ///
+    /// Errors `InvalidPaymentAmount` for `amount <= 0` and
+    /// `InsufficientClaimable` when `amount` exceeds the balance. The debit is
+    /// written before the `claimed` event, and Soroban reverts the whole call if
+    /// it fails. This only debits the ledger: the registry holds no funds, so
+    /// the payout itself is made by the settlement system.
+    pub fn claim_balance(
+        env: Env,
+        recipient: Address,
+        asset: Option<Address>,
+        amount: i128,
+    ) -> Result<i128, Error> {
+        recipient.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidPaymentAmount);
+        }
+        let key = AssetKey::Claimable(recipient.clone(), asset.clone());
+        let balance: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        if amount > balance {
+            return Err(Error::InsufficientClaimable);
+        }
+        let remaining = balance - amount;
+        if remaining == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            env.storage().persistent().set(&key, &remaining);
+            Self::bump_persistent(&env, &key);
+        }
+        env.events().publish(
+            (symbol_short!("claimed"), recipient),
+            (asset, amount, remaining),
+        );
+        Ok(remaining)
+    }
+
     // ── Issue #804: creator earnings / royalty balance estimator ──────────
 
     /// Return the total USDC stroops earned by `creator` across all settled
@@ -6104,6 +6171,73 @@ impl VaultRegistry {
         Self::validate_resource_id(resource_id)?;
         Self::validate_payment_amount(amount)?;
         Self::validate_tx_hash(tx_hash)
+    }
+
+    /// Accrue a settled payment's shares to claimable balances (#397).
+    ///
+    /// Credits the payment's creator with `creator_remainder`, the royalty
+    /// recipient (the resource override, else the global fee recipient) with
+    /// `royalty_fee`, and the global fee recipient with `recipient_fee`.
+    /// `destination_fee` (burn or charity) is not claimable. A share with no
+    /// recipient is not accrued.
+    fn credit_settlement_balances(
+        env: &Env,
+        receipt_id: &String,
+        resource_id: &String,
+        amount: i128,
+    ) -> Result<(), Error> {
+        let asset: Option<Address> = env
+            .storage()
+            .persistent()
+            .get(&AssetKey::PaymentAsset(receipt_id.clone()));
+        let creator: Option<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PaymentRecipient(receipt_id.clone()));
+        let resource: Option<Resource> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Resource(resource_id.clone()));
+        let fee_recipient = env
+            .storage()
+            .instance()
+            .get::<DataKey, FeeConfig>(&DataKey::FeeConfig)
+            .and_then(|config| config.fee_recipient);
+        let royalty_recipient = resource
+            .and_then(|r| r.royalty_recipient)
+            .or_else(|| fee_recipient.clone());
+        let include_royalty = !Self::royalty_opt_out(env, resource_id);
+        let split = fee_split_preview::compute_with_royalty(env, amount, include_royalty)?;
+
+        if let Some(creator) = creator {
+            Self::credit_claimable(env, &creator, &asset, split.creator_remainder)?;
+        }
+        if let Some(royalty) = royalty_recipient {
+            Self::credit_claimable(env, &royalty, &asset, split.royalty_fee)?;
+        }
+        if let Some(fee) = fee_recipient {
+            Self::credit_claimable(env, &fee, &asset, split.recipient_fee)?;
+        }
+        Ok(())
+    }
+
+    fn credit_claimable(
+        env: &Env,
+        recipient: &Address,
+        asset: &Option<Address>,
+        amount: i128,
+    ) -> Result<(), Error> {
+        if amount <= 0 {
+            return Ok(());
+        }
+        let key = AssetKey::Claimable(recipient.clone(), asset.clone());
+        let current: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        let next = current
+            .checked_add(amount)
+            .ok_or(Error::ArithmeticOverflow)?;
+        env.storage().persistent().set(&key, &next);
+        Self::bump_persistent(env, &key);
+        Ok(())
     }
 
     fn load_supported_assets(env: &Env) -> Vec<Address> {
