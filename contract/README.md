@@ -402,6 +402,10 @@ See [`docs/adr-fee-config.md`](../docs/adr-fee-config.md) for the full design ra
 | `buy_lease_with_asset(holder, resource_id, tier, amount, tx_hash, asset)` | `holder` | As `buy_lease`, plus `asset: Option<Address>` | `Result<Lease, Error>` | Validates the asset with the same rules as `record_payment_with_asset`, then delegates to `buy_lease`. The lease record does not persist the asset. |
 | `get_claimable_balance(recipient, asset)` | — | `recipient: Address`; `asset: Option<Address>` (`None` = default USDC) | `i128` | Return the pull-claimable balance for `(recipient, asset)`, or `0`. Balances accrue when `settle_payment` runs: the creator gets the creator remainder, the royalty recipient gets the royalty, and the global fee recipient gets the recipient fee. A burn or charity destination fee is not claimable. |
 | `claim_balance(recipient, asset, amount)` | `recipient` | `recipient: Address`; `asset: Option<Address>`; `amount: i128` — `> 0` | `Result<i128, Error>` | Debit `amount` from the caller's claimable balance and return the remaining balance. Errors `InvalidPaymentAmount` for `amount <= 0` and `InsufficientClaimable` when the balance is too low. The registry holds no funds, so this debits the ledger and the payout is made by the settlement system. Emits `claimed`. |
+| `registry_ttl_limits()` | — | — | `TtlLimits { max_ttl, max_batch }` | Read the network's maximum entry TTL and the registry's TTL batch cap, so a keeper can choose valid bounds. |
+| `extend_resources_ttl_many(ids, threshold, extend_to)` | — | `ids: Vec<String>` (max `MAX_TTL_BATCH` = 20); `threshold: u32`; `extend_to: u32` | `Result<Vec<TtlExtendResult>, Error>` | Permissionless keeper batch. Extends each resource and its metadata pointers, and reports `extended` per id. Missing and tombstoned ids are skipped, not errors. Errors `EmptyTtlBatch`, `BatchTooLarge`, `InvalidTtlBounds`. |
+| `extend_registry_instance_ttl(threshold, extend_to)` | — | `threshold: u32`; `extend_to: u32` | `Result<(), Error>` | Permissionless. Extends instance storage, which holds the global counters and configuration. Errors `InvalidTtlBounds`. |
+| `extend_index_ttl_range(start, limit, threshold, extend_to)` | — | `start: u32`; `limit: u32` (max 20, `> 0`); `threshold: u32`; `extend_to: u32` | `Result<u32, Error>` | Permissionless. Extends global index slots `start .. start + limit`, clamped to `count`, and returns how many were extended. Page through the index with repeated calls. |
 
 #### Refund flow
 
@@ -700,6 +704,8 @@ if (page.next_cursor !== null) {
 | `59` | `InsufficientClaimable` | `claim_balance` asked for more than the recipient's accrued balance for that asset. |
 | `60` | `ArithmeticOverflow` | A checked addition on a claimable balance overflowed `i128`. |
 | `61` | `ReentrantCall` | A guarded payment, refund, or lease entry point (`settle_payment`, `record_creator_refund`, `buy_lease`) was re-entered while its reentrancy lock was held. |
+| `62` | `EmptyTtlBatch` | A TTL batch call was given an empty id list, or `extend_index_ttl_range` was given `limit = 0`. |
+| `63` | `InvalidTtlBounds` | TTL bounds are invalid: `threshold > extend_to`, `extend_to` is zero, or `extend_to` exceeds the network maximum TTL. |
 
 #### Error budget
 
